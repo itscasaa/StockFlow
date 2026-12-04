@@ -1,0 +1,62 @@
+# VCS
+.git
+.gitignore
+.gitattributes
+
+# Local Claude state (never goes into images)
+.claude
+.cursor
+.codex
+
+# Composer / Node build artefacts (rebuilt inside the image)
+vendor
+node_modules
+
+# Generated assets — Vite rebuilds these in the image
+public/build
+public/hot
+public/storage
+
+# Local storage / cache
+storage/framework/cache/data/*
+storage/framework/sessions/*
+storage/framework/views/*
+storage/logs/*
+bootstrap/cache/*.php
+
+# DB files (we use named volumes for these)
+database/database.sqlite
+database/database.sqlite-journal
+
+# Tests / dev tooling
+playwright*.config.*
+database/seeders/E2E*Seeder.php
+database/seeders/**/E2E*Seeder.php
+database/seeders/ScreenshotSeeder.php
+database/seeders/ReadmeDemoSeeder.php
+database/seeders/**/ReadmeDemoSeeder.php
+database/seeders/DemoDataSeeder.php
+database/seeders/**/DemoDataSeeder.php
+.phpunit.result.cache
+.phpunit.cache
+phpunit.xml
+.editorconfig
+.styleci.yml
+.idea
+.vscode
+
+# Local env
+.env
+.env.*
+!.env.example
+
+# CI / docs
+.github
+docs/screenshots
+*.md
+!docker/README.md
+
+# Backups / archives
+*.zip
+*.tar
+*.tar.gz

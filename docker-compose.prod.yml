@@ -1,0 +1,142 @@
+# StockFlow production stack: web app + queue worker + scheduler + PostgreSQL.
+#
+#   1. Create a .env next to this file with at least:
+#        APP_KEY=base64:...        (echo "base64:$(openssl rand -base64 32)")
+#        APP_URL=https://inventory.example.com   (the address people type)
+#        DB_PASSWORD=a-long-random-password
+#        STOCKFLOW_SETUP_TOKEN=another-long-random-value   (unlocks /install)
+#      Optional: APP_PORT=8088 publishes the app on another host port
+#      (default 8080). Change APP_PORT only; the container keeps listening
+#      on 8080 inside, and SERVER_NAME stays as it is.
+#      For direct HTTPS on 80/443, also use docker-compose.https.yml.
+#   2. docker compose -f docker-compose.prod.yml up -d
+#   3. Open APP_URL/install, enter STOCKFLOW_SETUP_TOKEN, and create the
+#      first organization and admin. Without STOCKFLOW_SETUP_TOKEN the app
+#      writes a token to storage/app/private/setup-token in the app container.
+#
+# The image is pulled from GHCR (ghcr.io/stockflow/stockflow, published for
+# every release; pin one with STOCKFLOW_IMAGE=ghcr.io/stockflow/stockflow:2.0.0).
+# To build from this checkout instead:
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Behind a reverse proxy (nginx, Traefik, Caddy) that terminates TLS, point
+# the proxy at APP_PORT and set APP_URL to the public https:// address.
+# Proxies on private networks are trusted by default (TRUSTED_PROXIES).
+#
+# All three PHP services share one image, one environment, and persistent
+# storage, plugin code and plugin assets. Only `app` runs migrations; worker and
+# scheduler wait for it to be healthy so they never race on the schema.
+
+x-stockflow: &stockflow
+  image: ${STOCKFLOW_IMAGE:-ghcr.io/stockflow/stockflow:latest}
+  build:
+    context: .
+    dockerfile: Dockerfile
+  restart: unless-stopped
+  environment: &stockflow-env
+    APP_NAME: ${APP_NAME:-StockFlow}
+    APP_ENV: production
+    APP_DEBUG: "false"
+    APP_LOCALE: ${APP_LOCALE:-id}
+    APP_FALLBACK_LOCALE: ${APP_FALLBACK_LOCALE:-id}
+    APP_FAKER_LOCALE: ${APP_FAKER_LOCALE:-id_ID}
+    APP_KEY: ${APP_KEY:?Set APP_KEY in .env (echo "base64:$(openssl rand -base64 32)")}
+    APP_URL: ${APP_URL:-http://localhost:${APP_PORT:-8080}}
+    LOG_CHANNEL: stderr
+    LOG_LEVEL: ${LOG_LEVEL:-warning}
+    DB_CONNECTION: pgsql
+    DB_HOST: db
+    DB_PORT: "5432"
+    DB_DATABASE: ${DB_DATABASE:-stockflow}
+    DB_USERNAME: ${DB_USERNAME:-stockflow}
+    DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    # Unlocks the web installer until setup is finished. Empty: a generated
+    # token in storage/app/private/setup-token is used instead.
+    STOCKFLOW_SETUP_TOKEN: ${STOCKFLOW_SETUP_TOKEN:-}
+    SESSION_DRIVER: database
+    # "null" (the default) marks the session cookie Secure exactly when the
+    # request arrived over https, directly or via a trusted proxy. A forced
+    # "true" breaks every form (419) when the app is opened over plain http.
+    SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-null}
+    # Reverse proxies whose X-Forwarded-* headers are believed (comma-separated
+    # IPs/CIDRs). The default trusts private networks, which covers a proxy in
+    # another container or on the Docker host. See config/trustedproxy.php.
+    TRUSTED_PROXIES: ${TRUSTED_PROXIES:-private_ranges}
+    CACHE_STORE: database
+    QUEUE_CONNECTION: database
+    # The `worker` service processes the queue; the scheduler need not.
+    QUEUE_RUN_VIA_SCHEDULER: "false"
+    IMPORT_XLSX_MAX_ENTRIES: ${IMPORT_XLSX_MAX_ENTRIES:-}
+    IMPORT_XLSX_MAX_UNCOMPRESSED_BYTES: ${IMPORT_XLSX_MAX_UNCOMPRESSED_BYTES:-}
+    IMPORT_XLSX_MAX_COMPRESSION_RATIO: ${IMPORT_XLSX_MAX_COMPRESSION_RATIO:-}
+    IMPORT_XLSX_RATIO_MIN_BYTES: ${IMPORT_XLSX_RATIO_MIN_BYTES:-}
+    MAIL_MAILER: ${MAIL_MAILER:-log}
+    MAIL_HOST: ${MAIL_HOST:-}
+    MAIL_PORT: ${MAIL_PORT:-587}
+    MAIL_USERNAME: ${MAIL_USERNAME:-}
+    MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+    MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-inventory@example.com}
+    MAIL_FROM_NAME: ${MAIL_FROM_NAME:-StockFlow}
+    STOCKFLOW_SMTP_ALLOWED_HOSTS: ${STOCKFLOW_SMTP_ALLOWED_HOSTS:-}
+    STOCKFLOW_PLUGIN_ADMIN_ORG: ${STOCKFLOW_PLUGIN_ADMIN_ORG:-}
+    STOCKFLOW_ORGANIZATION_CREATION: ${STOCKFLOW_ORGANIZATION_CREATION:-installation}
+    STOCKFLOW_INVITATION_EXPIRES_DAYS: ${STOCKFLOW_INVITATION_EXPIRES_DAYS:-7}
+    SERVER_NAME: ${SERVER_NAME:-:8080}
+    RUN_MIGRATIONS: "false"
+  volumes:
+    - storage:/app/storage
+    - plugins:/app/plugins
+    - plugin-assets:/app/public/plugin-assets
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  app:
+    <<: *stockflow
+    environment:
+      <<: *stockflow-env
+      RUN_MIGRATIONS: "true"
+    ports:
+      - "${APP_PORT:-8080}:8080"
+
+  worker:
+    <<: *stockflow
+    # Let a running import/export finish before Docker sends SIGKILL.
+    stop_grace_period: 660s
+    command: ["php", "artisan", "queue:work", "--tries=3", "--max-time=3600", "--sleep=3"]
+    healthcheck:
+      disable: true
+    depends_on:
+      app:
+        condition: service_healthy
+
+  scheduler:
+    <<: *stockflow
+    command: ["php", "artisan", "schedule:work"]
+    healthcheck:
+      disable: true
+    depends_on:
+      app:
+        condition: service_healthy
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_DATABASE:-stockflow}
+      POSTGRES_USER: ${DB_USERNAME:-stockflow}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  storage:
+  plugins:
+  plugin-assets:
+  db-data:

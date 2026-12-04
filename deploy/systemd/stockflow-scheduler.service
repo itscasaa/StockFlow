@@ -1,0 +1,26 @@
+# StockFlow scheduler (systemd timer companion).
+#
+# Runs `php artisan schedule:run` once. Pair it with stockflow-scheduler.timer
+# so it fires every minute (this is the systemd equivalent of the one-line cron
+# `* * * * * php artisan schedule:run`). schedule:run itself decides which due
+# commands to execute (reorder-point checks, retention pruning, etc.).
+#
+# Install:
+#   1. Copy stockflow-scheduler.service AND stockflow-scheduler.timer to
+#      /etc/systemd/system/
+#   2. Edit User, Group, and WorkingDirectory to match your deploy.
+#   3. sudo systemctl daemon-reload
+#   4. sudo systemctl enable --now stockflow-scheduler.timer
+#
+# Logs:  journalctl -u stockflow-scheduler -f
+
+[Unit]
+Description=StockFlow scheduler tick
+After=network.target
+
+[Service]
+Type=oneshot
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/stockflow
+ExecStart=/usr/bin/php artisan schedule:run --no-interaction

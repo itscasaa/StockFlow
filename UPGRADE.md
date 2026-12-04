@@ -1,0 +1,547 @@
+# Upgrade Guide
+
+## Upgrading from v2.8.0 to v2.9.0
+
+Back up the installation and apply the update using your usual deployment method. Run
+`php artisan migrate --force` on source installs. The Docker app runs migrations on
+startup. One migration creates `organization_invitations`. The other adds
+`manage_members` to the system Administrator role only.
+
+Base administrators already have this permission. Grant `manage_members` to a
+custom role in each organization where staff should manage members and invitations.
+Staff who assign warehouses also need `manage_warehouse_users`.
+
+API tokens created with every permission selected do not gain `manage_members`, so
+they no longer count as full-access tokens. Recreate those that manage administrators
+or members.
+
+Accounts created or imported by someone limited to some warehouses now start with
+those warehouses, unless unassigned users are restricted to none. Existing accounts
+are not changed.
+
+MCP clients can no longer pass `source` to `create_order`, and `create_shipment`
+accepts only https tracking links on known carriers' sites. If two plugins register
+overlapping MCP tool names, the second registration now fails.
+
+Review `STOCKFLOW_ORGANIZATION_CREATION` before making the new screens available.
+The default, `installation`, allows creation from a browser session with the base
+`admin` role and `manage_organization` in the installation administrator
+organization (`STOCKFLOW_PLUGIN_ADMIN_ORG`, or the first organization when unset).
+Choose `administrators` to allow those administrators in any active organization
+to create one, or `off` to disable web creation. Rebuild the configuration cache
+if your deployment caches configuration. See [Organizations and members](docs/site/sections/organizations.md).
+
+## Upgrading from v2.7.1 to v2.8.0
+
+Requirements are unchanged and there are no migrations. Back up first, then
+update the same way as for 2.6.0 below, with the version set to 2.8.0. Docker
+installs pull the 2.8.0 image and must not use the in-app updater.
+
+The sidebar now shows one section at a time. Browser tests or scripts that
+click sidebar links must pick the section on the rail first, and Log Out is
+inside the account menu (`[data-testid="user-menu"]`, then
+`[data-testid="logout"]`). See the [2.8.0 release notes](docs/releases/2.8.0.md).
+
+## Upgrading from v2.7.0 to v2.7.1
+
+Requirements are unchanged and there are no migrations. Back up first, then
+update the same way as for 2.6.0 below, with the version set to 2.7.1. Docker
+installs pull the 2.7.1 image and must not use the in-app updater.
+
+## Upgrading from v2.6.2 to v2.7.0
+
+Requirements are unchanged. Back up first, then update the same way as for
+2.6.0 below, with the version set to 2.7.0. Docker installs pull the 2.7.0
+image and must not use the in-app updater.
+
+One migration adds a table, `order_item_kit_components`, which records what
+each kit order line took from its components. Existing data needs no
+changes. Orders placed before 2.7.0 with a kit on them keep their old
+behaviour: cancelling or returning them puts the units back on the kit
+itself, exactly as they were taken.
+
+Plugin authors: filled controls in core now use `bg-brand-solid`; see the
+[2.7.0 release notes](docs/releases/2.7.0.md).
+
+## Upgrading from v2.6.1 to v2.6.2
+
+Requirements are unchanged. Back up first, then update the same way as for
+2.6.0 below, with the version set to 2.6.2. Docker installs pull the 2.6.2
+image and must not use the in-app updater.
+
+One migration adds a nullable column, `products.release_date`, so existing
+data needs no changes. Products without a release date behave exactly as
+before, and preorders only take orders past stock while backorders are on.
+
+## Upgrading from v2.6.0 to v2.6.1
+
+Requirements are unchanged. Back up first, then update the same way as for
+2.6.0 below, with the version set to 2.6.1. Docker installs pull the 2.6.1
+image and must not use the in-app updater.
+
+Three migrations add columns, each with a default, so existing data needs no
+changes: `products.allow_backorder` (false), `order_items.quantity_backordered`
+(0) and `orders.backordered_at` (null). The scheduler gains
+`inventory:reconcile-backorders`, every fifteen minutes; installs that already
+run `schedule:run` pick it up with no change. Backorders stay off until an
+administrator turns them on under Settings > Organization > Backorders.
+
+## Upgrading from v2.5.0 to v2.6.0
+
+The [2.6.0 release notes](docs/releases/2.6.0.md) describe every change and
+list the migrations. Requirements are unchanged: PHP 8.4.1 or newer, MySQL
+8.0+ or PostgreSQL 13+, and Node.js 20.19+ or 22.12+ if you build the frontend.
+
+1. Back up the database, `.env` (with `APP_KEY`), uploads and installed
+   plugins.
+2. Update the way your install is meant to be updated:
+   - **Docker and Coolify:** pull the 2.6.0 image and recreate the app, worker
+     and scheduler; the app runs the migrations on start. Never use the in-app
+     updater in a container. If a 2.5.0 container was left in maintenance mode
+     by it, run
+     `docker compose -f docker-compose.prod.yml exec app rm -f storage/framework/down`.
+   - **Linux installer:** `sudo bash install.sh --version 2.6.0`.
+   - **cPanel, Composer and other in-app updates:** Admin > Update. Set PHP's
+     `memory_limit` to at least 256M first. If an earlier attempt failed,
+     delete the `extracted_*` folders and any `update_*.zip` in
+     `storage/app/temp` before retrying: the 2.5.0 updater, which runs this
+     upgrade, copies them into its backup and can run out of memory.
+   - **Source (git):** check out `v2.6.0`, then
+     `composer install --no-dev --optimize-autoloader`,
+     `npm ci && npm run build`, `php artisan migrate --force` and
+     `php artisan optimize`.
+3. Restart queue workers (`php artisan queue:restart`, or restart the worker
+   and scheduler containers).
+4. Run `php artisan stockflow:check-smtp-hosts` (see
+   [Organization SMTP hosts](#organization-smtp-hosts)).
+
+On PostgreSQL, a migration builds trigram search indexes without
+`CONCURRENTLY`, so writes to the products, orders, customers, suppliers and
+purchase orders tables may wait while it runs on large tables. The `pg_trgm`
+extension must be installed or creatable by the database user, as before.
+
+### Behaviour changes
+
+- **Two-factor.** Users signed in with two-factor are asked for a code once
+  more after the upgrade. Each code then works only once (a second sign-in in
+  the same 30-second window gets "This code was already used; wait for the
+  next one."), and 5 wrong codes in 15 minutes lock authenticator codes for
+  the rest of that window. Recovery codes still work.
+  `php artisan stockflow:2fa-unlock user@example.com` clears a lockout. With
+  several app servers, use a shared cache store so the limit applies across
+  them.
+- **Current password.** Changing the sign-in email, enabling two-factor and
+  creating an API token in Settings ask for the current password.
+- **API tokens.** An emailed password reset, or an administrator setting a
+  user's password, revokes that user's API tokens. See also
+  [API token scopes](#api-token-scopes).
+- **Orders.** Statuses only move forward: cancelled and delivered are final,
+  and shipped can only become delivered. Orders that earlier versions moved
+  back from shipped (pending or processing with `shipped_at` set) are treated
+  as shipped; list them with
+  `SELECT id, organization_id FROM orders WHERE status IN ('pending','processing') AND shipped_at IS NOT NULL;`
+  and clear `shipped_at` on any that never shipped. With order approval on,
+  editing the terms of an approved order with no shipment yet sends it back
+  for approval.
+- **REST and GraphQL.** `GET /api/v1/reports` is paginated (15 by default, up
+  to 100 with `per_page`). Orders and purchase orders accept at most 500 lines.
+  GraphQL mutations sent with `GET` are refused, and a mutation request holds
+  at most 10 root fields (`GRAPHQL_MUTATION_MAX_ROOT_FIELDS`).
+- **Webhooks.** Deliveries add `X-Webhook-Timestamp` and
+  `X-Webhook-Signature-V2` (hex HMAC-SHA256 of `{timestamp}.{body}`).
+  `X-Webhook-Signature` is still sent unchanged.
+- **MCP.** The server speaks protocol revision 2026-07-28; clients that open
+  with `initialize` on 2025-11-25, 2025-06-18 or 2025-03-26 keep working. Requests with a browser
+  `Origin` other than `APP_URL` or localhost are refused.
+- **Product import** needs `create_products` or `edit_products` as well as
+  `import_data`.
+- **Exchange rates.** Existing purchase orders have no rate recorded. With
+  purchase order approvals and a threshold on, a purchase order in another
+  currency without a rate, or with a hand-entered rate, needs approval,
+  existing unapproved drafts included. Suppliers stored as `USD` stay USD,
+  since that cannot be told apart from the old default; review them.
+- **Browsers.** The frontend targets Chrome and Edge 111, Firefox 114 and
+  Safari 16.4 or newer.
+
+### Organization SMTP hosts
+
+Organizations other than the administrator organization can no longer send
+mail through an SMTP host on a loopback, private, link-local or otherwise
+non-public address, or through a host that does not resolve. The host is
+checked when email settings are saved and again before each message is sent.
+
+- **The administrator organization** is the one set by
+  `STOCKFLOW_PLUGIN_ADMIN_ORG`, or, when that is unset, the organization with
+  the lowest id (the one the installer created). The same setting already
+  decides who may manage plugins, updates and storage; it now also decides
+  whose SMTP host is trusted. On a single-organization install nothing
+  changes: that organization may still use a local relay such as
+  `localhost:25` or Mailpit.
+- **A host saved before this change** that is now refused is not rejected
+  until mail is sent. That organization's mail then fails (queued mail lands
+  in `failed_jobs`) and each refusal is logged at error level with the
+  organization id and host. After upgrading, run
+  `php artisan stockflow:check-smtp-hosts` to list the affected
+  organizations; it exits with status 1 when it finds any.
+- **To allow a trusted internal relay** for every organization, list it in
+  `STOCKFLOW_SMTP_ALLOWED_HOSTS` (comma-separated host names or IPs). The
+  production Compose file and the Coolify template pass it to the app, worker
+  and scheduler containers.
+- The settings page's "send test email" shows the transport error only to the
+  administrator organization; other organizations see a generic message, and
+  the detail is logged. It is limited to 6 attempts per minute.
+
+### API token scopes
+
+A personal access token's abilities now also limit user management and
+saved reports, not only the route it calls:
+
+- Managing administrators or managers (creating, promoting, or changing their
+  email or password) needs a full-access token: one created with every
+  permission selected in Settings > API tokens, or a `*` token. A narrower
+  token gets a 403 explaining that it is scoped.
+- A narrower token can only grant roles and build permission sets from the
+  permissions it includes.
+- Running a saved report needs the token to include the data source's view
+  permission as well as `view_reports`: `view_products`, `view_orders`,
+  `view_customers`, `view_suppliers` or `view_purchase_orders`. Re-create
+  report-only integration tokens with the matching `view_*` abilities.
+
+Signed-in web sessions are unaffected.
+
+## Upgrading from v2.0.0 to v2.1.0
+
+Use the signed package or pinned container image from the
+[v2.1.0 release](https://github.com/itscasaa/StockFlow/releases/tag/v2.1.0).
+Review the [release notes](docs/releases/2.1.0.md) and
+[deployment checklist](docs/releases/2.1.0-checklist.md) before updating.
+
+1. Test the upgrade against a restored database and copied files in staging.
+   Back up the database, `.env`, uploads and installed plugins; pause external
+   stock integrations and drain active inventory work before maintenance.
+2. Replace application files and compiled assets using the chosen release
+   package or pinned container image. Preserve `.env`, uploads and installed
+   plugins, and keep the same `APP_KEY` so stored credentials remain readable.
+3. Clear old caches, preview migrations with `php artisan migrate --pretend
+   --force`, then run `php artisan migrate --force` and rebuild application
+   caches. Source deployments should install from the lockfiles with
+   `composer install --no-dev --optimize-autoloader` and `npm ci`, then build
+   frontend and installed plugin assets according to their deployment process.
+4. Restart long-lived queue workers and ensure `php artisan schedule:run` runs
+   every minute. The scheduler drains the dedicated inventory-reset queue;
+   installations using a separate reset worker need its documented timeout and
+   shutdown grace period. See [administrator stock reset](docs/ADMIN_STOCK_RESET.md).
+5. Run the staging smoke checks in the checklist before reopening inventory
+   writes and resuming integrations. Existing audits keep variance approval
+   disabled; automatic variant replenishment is also disabled until configured.
+
+New migrations add inventory, audit evidence and replenishment structures.
+The in-app core updater preserves installed plugin files. Update those plugins
+separately after checking compatibility; the attached Hello World example ZIP
+is version 1.3.2. Existing core updates do not replace an installed plugin bundle.
+
+Keep the pre-upgrade database and file backup together. If rollback is needed,
+restore that pair and the previous application artifact while writers and
+workers remain stopped; do not use blanket migration rollback as a substitute
+for restoring inventory data.
+
+## Upgrading from v1.0.x to v2.0.0
+
+v2.0.0 is a major release: MCP tool names, the plugin asset path, access to `/docs/api` and the license all change. Read this whole section before you start. The full list of changes is in [CHANGELOG.md](CHANGELOG.md).
+
+> **Every 1.0.x install must be upgraded by hand this time.** The in-app updater in 1.0.8 and earlier cannot install any release: GitHub serves release downloads through a redirect, and the 1.0.x updater refuses redirects. Follow the [upgrade steps](#upgrade-steps) below. From 2.0.0 on, the in-app updater (Admin > Update) installs later releases again.
+
+### Contents
+
+- [Requirements](#requirements)
+- [Upgrade steps](#upgrade-steps)
+- [Scheduler and queue worker](#scheduler-and-queue-worker)
+- [New environment variables](#new-environment-variables)
+- [New permissions](#new-permissions)
+- [MCP tool names](#mcp-tool-names)
+- [Plugin assets](#plugin-assets)
+- [API reference access](#api-reference-access)
+- [Plugin marketplace](#plugin-marketplace)
+- [Currencies and money](#currencies-and-money)
+- [Other behaviour changes](#other-behaviour-changes)
+- [License](#license)
+
+### Requirements
+
+- **PHP 8.4.1 or newer** (8.4 and 8.5). The 1.0.8 release package already needed PHP 8.4.1, so most 1.0.8 installs meet this.
+- **Node.js 20.19+ or 22.12+**, only if you build the frontend yourself. The cPanel release package and the Docker image ship pre-built assets.
+- MySQL 8.0+ or PostgreSQL 13+ (SQLite for development), as before.
+
+### Upgrade steps
+
+**Do not use the in-app updater (Admin > Update) to move from 1.0.x to 2.0.0.** It cannot install any release. Upgrade by hand as described below.
+
+Before you start, on every install:
+
+- **Take a database backup you have checked.** Do not rely on the 1.0.x backup alone: `php artisan app:update --backup` (and Admin > Update's backup) in 1.0.x silently leaves the database out when `mysqldump` or `pg_dump` is not installed, which is common on shared hosting, and still reports success. Make your own dump and check it:
+
+  | Database | Dump | Check it |
+  |---|---|---|
+  | MySQL | `mysqldump --single-transaction --routines --triggers -u USER -p DATABASE > stockflow-1.0.sql` (or phpMyAdmin > Export, or cPanel > Backup) | `grep -c "CREATE TABLE" stockflow-1.0.sql` counts your tables; `grep -c "INSERT INTO" stockflow-1.0.sql` should not be 0 |
+  | PostgreSQL | `pg_dump -Fc -h HOST -U USER DATABASE > stockflow-1.0.dump` | `pg_restore --list stockflow-1.0.dump` lists every table and its `TABLE DATA` |
+  | SQLite | `sqlite3 database/database.sqlite ".backup 'stockflow-1.0.sqlite'"` (or copy the file while the site is down) | `sqlite3 stockflow-1.0.sqlite ".tables"` and `sqlite3 stockflow-1.0.sqlite "select count(*) from products"` |
+
+  Better still, restore the dump into a scratch database and open a few records. Keep your host's own backup as well.
+- **On MySQL or PostgreSQL, preview the migrations first** with `php artisan migrate --pretend --force` (run it after replacing the files, before migrating). `--force` is needed because with `APP_ENV=production` the command otherwise stops at a confirmation prompt, which waits forever in a non-interactive shell or cron. `--pretend` only prints the SQL; nothing changes. Installs that were patched by hand, or that have been upgraded many times, can have a schema that differs from a fresh one. If the preview shows something that will fail, stop and restore rather than migrate halfway.
+- **Clear the old caches before migrating.** Cached 1.0.x config and routes do not know about 2.0.0's customer portal guard, so the app fails with `Auth guard [customer] is not defined` until `php artisan optimize:clear` runs.
+
+#### cPanel (release package)
+
+1. **Back up** the database and the files (see above). Keep a copy of `.env`.
+2. **Put the site in maintenance mode:** `php artisan down` from the application folder (the one that contains `artisan`).
+3. **Download** `stockflow-cpanel-2.0.0.zip` from [the v2.0.0 release](https://github.com/itscasaa/StockFlow/releases/tag/v2.0.0) and extract it on your computer.
+4. **Replace the application folder.** Rename the current folder (for example `~/stockflow` to `~/stockflow-1.0`), upload the new `stockflow/` folder in its place, then copy these across from the old folder:
+   - `.env`
+   - `storage/` (uploaded files, logs, backups)
+   - any plugins you installed yourself under `plugins/` (the bundled `hello-world` plugin is in the new package)
+
+   Then add `APP_PUBLIC_PATH=../public_html` to `.env` (adjust if your web root is elsewhere). Command-line tasks such as plugin activation and `php artisan update` use it to write to the web root the site serves.
+5. **Replace the web root files.** From the package's `public_html/`, upload `index.php` and the `build/` folder over the ones in your `public_html/` (replace `build/` completely). `index.php` must be replaced: the 2.0.0 version calls `usePublicPath()` so plugin assets resolve. Keep `public_html/storage` and, if it exists, `public_html/plugin-assets/`. If your application folder is not `../stockflow`, edit `$laravelPath` in the new `index.php` as you did before.
+6. **Clear caches, migrate, and rebuild caches:**
+
+   ```bash
+   cd ~/stockflow
+   php artisan optimize:clear
+   php artisan migrate --pretend --force    # MySQL / PostgreSQL: review the SQL first (prints only)
+   php artisan migrate --force
+   php artisan optimize
+   php artisan up
+   ```
+
+7. **Add the scheduler cron entry** in [Scheduler and queue worker](#scheduler-and-queue-worker) if you do not have it. It is required.
+8. **Review warehouse access and grant the new permissions** your roles need (see [New permissions](#new-permissions)).
+
+When everything works, delete the old folder.
+
+**Later updates (2.0.0 onwards).** Admin > Update installs new releases. It downloads `stockflow-cpanel-<version>.zip` and its signature, checks the package's `release.json` (version, package layout, supported PHP range) before touching anything, backs up the files (including `vendor/` and the web root) and the database, then installs `stockflow/` into the application folder and `public_html/` into the web root. Code folders (`app`, `config`, `database`, `resources`, `routes`, `vendor`, ...) are replaced whole, so files removed from a release disappear. Never touched: `.env`, `storage/`, `plugins/`, `bootstrap/cache`, a SQLite database in `database/`, `public_html/plugin-assets/`, the storage link, and an existing `.htaccess`, `.user.ini`, `web.config` or `robots.txt`. Other files in the web root are left in place. `index.php` is rewritten to point at your application folder. Caches are cleared before migrating and rebuilt after, in a separate `php artisan` process; if any step fails, the backup (files and database) is restored.
+
+#### VPS (git checkout)
+
+```bash
+cd /var/www/stockflow
+php artisan app:update --backup    # 1.0.x may skip the database: take and check your own dump too
+php artisan down
+git fetch --tags
+git checkout v2.0.0
+composer install --no-dev --optimize-autoloader
+npm ci && npm run build
+php artisan optimize:clear
+php artisan migrate --pretend --force    # MySQL / PostgreSQL: review the SQL first (prints only)
+php artisan migrate --force
+php artisan optimize
+php artisan queue:restart
+php artisan up
+```
+
+Then set up the scheduler and queue worker below if they are not already running.
+
+#### Docker
+
+Pull the `2.0.0` image and recreate the containers. With `RUN_MIGRATIONS=true` on the `app` service, migrations run on start. See [installation-docker.md](docs/site/sections/installation-docker.md#updating). Back up the database volume first.
+
+#### Database changes
+
+This release adds many migrations. Existing `order_items` rows get an estimated `unit_cost` (the product's current cost), which reports flag as estimated. Existing copies of the system roles and permission set templates receive the new permissions listed below.
+
+**Payment status on older orders.** Payments were not recorded before 2.0.0, so orders created before the upgrade show the payment status **Not tracked** rather than Unpaid. They are left out of the Outstanding Balances report, the dashboard receivables figure, the customer portal balance and the invoice balance line. Recording a payment on one starts tracking it. If those orders were paid, a user with `record_payments` can use **Mark older orders paid** on the Orders page: every Not tracked, non-cancelled order placed before the chosen date gets a payment of method Other for its full total, dated on the order date, with the reference "Marked paid (pre-tracking)", and the change is logged.
+
+### Scheduler and queue worker
+
+**The scheduler cron entry is required.** Without it, queued email is never sent and cycle counts, scheduled reports, shipment tracking and reorder checks never run. Add one entry that runs every minute:
+
+```text
+* * * * * cd /path/to/stockflow && php artisan schedule:run >> /dev/null 2>&1
+```
+
+It runs `inventory:run-cycle-counts` (hourly), `reports:send-scheduled` (every 15 minutes), `shipping:track` (every 30 minutes), `inventory:check-reorder-points` (daily) and the nightly `activity-logs:prune` and `webhooks:prune`.
+
+**The queue.** Purchase order and invoice emails, scheduled reports, approval, shipment and user activity alerts, webhook deliveries and import jobs go through the database queue. A purchase order, invoice or shipment email shows **Queued** until the mail is actually delivered, then Sent.
+
+The admin dashboard warns when the scheduler has not run for 10 minutes, when queued jobs have waited more than 15 minutes, or when jobs failed in the last 24 hours.
+
+- **cPanel and other shared hosting:** with `QUEUE_CONNECTION=database` the scheduler also works through the queue every minute (`queue:work --stop-when-empty --max-time=50`), so the `schedule:run` entry above is all you need. No separate worker is required. `QUEUE_RUN_VIA_SCHEDULER` turns this off or on.
+- **VPS:** run a dedicated worker so jobs are processed as soon as they are queued. Install the systemd units in `deploy/systemd/` (`stockflow-worker.service`, plus `stockflow-scheduler.timer` if you prefer it to cron). See [installation-vps.md](docs/site/sections/installation-vps.md#scheduler-and-queue-worker). Run `php artisan queue:restart` after each deploy.
+- **Docker:** `docker-compose.prod.yml` already runs `worker` and `scheduler` containers (and sets `QUEUE_RUN_VIA_SCHEDULER=false`).
+
+Before an update or restore, stop accepting writes and let in-flight requests
+and queue jobs finish. Imports, exports and scheduled reports can take up to
+600 seconds. Maintenance mode prevents new ordinary work but does not stop a
+job already executing. The updater now enters maintenance before taking its
+rollback backup and restarts workers after a successful update or restore.
+If restoration fails, it keeps the site in maintenance for operator recovery;
+do not bring it back online until the files and database are consistent.
+
+Queue reservations now default to 660 seconds. Remove old 90-second overrides,
+or set `DB_QUEUE_RETRY_AFTER`, `REDIS_QUEUE_RETRY_AFTER` and
+`BEANSTALKD_QUEUE_RETRY_AFTER` above 600. SQS users must set visibility timeout
+above 600 in AWS. Refresh cached configuration and restart workers after
+changing these values.
+
+Updates and installation-wide backups are restricted to administrators of the
+installation owner organization, selected by `STOCKFLOW_PLUGIN_ADMIN_ORG`
+(the first organization by default). Administrators of other organizations
+continue to manage their own organization but cannot restore or replace the
+whole installation.
+
+Work orders support untracked, non-variant products only. Serial/batch-tracked
+products, variants and virtual kits are refused as components or output, because
+work orders do not yet record production against those individual stock records.
+Existing work orders using those products cannot start or complete until their
+inventory workflow is migrated to a supported operation.
+
+### New environment variables
+
+All are optional. `.env.example` lists each one with its default.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `API_DOCS_PUBLIC` | `false` | Make `/docs/api` public outside `local`. |
+| `APP_PUBLIC_PATH` | unset | Web root of a split (cPanel) install, e.g. `../public_html`. Set by the installer and the updater. |
+| `QUEUE_RUN_VIA_SCHEDULER` | `true` with the database queue | Let `schedule:run` work the queue every minute. Set `false` when a dedicated worker runs. |
+| `STOCKFLOW_MARKETPLACE_URL` | `https://stockflow.com` | Marketplace the app installs plugins from. |
+| `STOCKFLOW_MARKETPLACE_PUBLIC_KEY` | see [Plugin marketplace](#plugin-marketplace) | Ed25519 public key marketplace packages are verified against. |
+| `STOCKFLOW_MARKETPLACE_CACHE_SECONDS` | `300` | How long the catalog is cached. |
+| `STOCKFLOW_MARKETPLACE_TIMEOUT` | `20` | Marketplace request timeout, in seconds. |
+| `STOCKFLOW_MARKETPLACE_MAX_DOWNLOAD_BYTES` | 50 MB | Largest plugin package the app downloads. |
+| `STOCKFLOW_UPDATE_ALLOW_NO_DB_BACKUP` | `false` | Let the updater continue when no database backup method works. |
+| `STOCKFLOW_UPDATE_MAX_ENTRIES`, `STOCKFLOW_UPDATE_MAX_BYTES` | 50000, 300 MB | Update archive limits. |
+| `STOCKFLOW_UPDATE_HOSTS` | GitHub's download hosts | Hosts the updater follows download redirects to. |
+| `STOCKFLOW_UPDATE_MAX_REDIRECTS`, `STOCKFLOW_UPDATE_MAX_DOWNLOAD_BYTES` | 5, 200 MB | Download redirect and size limits. |
+| `STOCKFLOW_RESTORE_MAX_ENTRIES`, `STOCKFLOW_RESTORE_MAX_BYTES` | 500000, 4 GB | Limits when restoring a pre-update backup. |
+| `STOCKFLOW_UPDATE_PHP_BINARY` | found automatically | PHP CLI binary the updater runs `php artisan` with. |
+| `STOCKFLOW_UPDATE_ARTISAN_SUBPROCESS`, `STOCKFLOW_UPDATE_ARTISAN_TIMEOUT` | `true`, 900 | Run post-update commands in a separate process, and its timeout in seconds. |
+| `STOCKFLOW_PLUGIN_MAX_ENTRIES`, `STOCKFLOW_PLUGIN_MAX_BYTES` | 2000, 50 MB | Plugin package limits. |
+| `STOCKFLOW_PLUGIN_ADMIN_ORG` | first organization | The one organization whose admins may install, update and remove plugins. See [Plugin marketplace](#plugin-marketplace). |
+| `LOW_STOCK_ALERT_COOLDOWN_MINUTES` | `1440` | Minimum gap between low-stock alerts for one product. |
+| `REPORTS_MAX_ROWS` | `10000` | Row cap for any report. |
+| `REPORTS_PDF_MAX_ROWS` | `1000` | Row cap for report PDFs; CSV and Excel carry the full set. |
+| `DOCUMENT_EMAILS_PER_USER_PER_MINUTE` | `10` | Purchase order and invoice emails one user may send per minute. |
+| `DOCUMENT_EMAILS_PER_ORGANIZATION_PER_DAY` | `500` | Purchase order and invoice emails one organization may send per day. |
+| `RUN_MIGRATIONS` | `false` | Docker image only: migrate on container start. |
+
+EasyPost API keys are entered in Settings > Shipping and stored encrypted, not in `.env`.
+
+### New permissions
+
+Administrators hold every permission. The upgrade migrations grant the new permissions to the built-in roles and permission set templates as shown; **custom roles get nothing automatically**, so grant what they need in Roles.
+
+| Permission | Built-in roles | Permission set templates |
+|---|---|---|
+| `view_shipments`, `create_shipments` | Administrator, Manager | Order Processor and Warehouse Staff get both; Read-Only Auditor gets view |
+| `view_payments`, `record_payments` | Manager | Order Processor gets both; Read-Only Auditor and Reports Viewer get view |
+| `access_all_warehouses` | Manager | Inventory Manager, Read-Only Auditor |
+| `approve_purchase_orders`, `approve_stock_adjustments`, `approve_stock_transfers` | Administrator, Manager | New "Approver" template (added when your install has the default templates) |
+
+Things to check after upgrading:
+
+- **Warehouse access is enforced.** A user who has warehouse assignments and whose role lacks `access_all_warehouses` is limited to the assigned warehouses in these areas: the warehouse list, locations, stock adjustments, stock audits, stock transfers (either end), returns (by where their goods are restocked), purchase order receiving, shipments (the ship-from warehouse), the per-warehouse stock breakdown on products, per-warehouse low-stock alerts, the stock-by-location and sales-by-location reports, and approving stock adjustments, transfers and sales orders (an order by the warehouse set on it). Everything else is not filtered by warehouse: the order list and order pages, customers, suppliers, purchase orders themselves, invoices and the other reports show the whole organization, and the product catalogue stays visible. Details: [docs/features/warehouses.md](docs/features/warehouses.md#warehouse-access). The Manager role gets the permission on upgrade, but **Member and custom roles do not**, so staff on those roles who were assigned warehouses (for example just to set the header switcher) lose sight of the others. To keep a role organisation-wide, open Roles, edit the role and tick "Access All Warehouses", or remove the user's warehouse assignments. Users with no assignments are unaffected unless the organization setting "Restrict users to their assigned warehouses" is on.
+- **Payments are hidden without `view_payments`.** Order payloads omit payment fields unless both the role and the API token allow it.
+- **Approvals are off by default.** Turn them on per organization; make sure someone holds the matching `approve_*` permission first.
+- **The dashboard** hides figures the user's permissions do not cover.
+
+### MCP tool names
+
+MCP tools used to be exposed under kebab-case names derived from their class names. They now have explicit snake_case names. Update any MCP client configuration, allow-list or prompt that names a tool. Resource URIs are unchanged.
+
+| 1.0.x name | 2.0.0 name |
+|---|---|
+| `who-am-i-tool` | `who_am_i` |
+| `list-products-tool` | `list_products` |
+| `search-products-tool` | `search_products` |
+| `get-product-tool` | `get_product` |
+| `lookup-barcode-tool` | `lookup_barcode` |
+| `list-categories-tool` | `list_categories` |
+| `list-locations-tool` | `list_locations` |
+| `list-warehouses-tool` | `list_warehouses` |
+| `list-low-stock-tool` | `list_low_stock` |
+| `adjust-stock-tool` | `adjust_stock` |
+| `list-orders-tool` | `list_orders` |
+| `get-order-tool` | `get_order` |
+| `create-order-tool` | `create_order` |
+| `list-suppliers-tool` | `list_suppliers` |
+| `list-purchase-orders-tool` | `list_purchase_orders` |
+| `get-purchase-order-tool` | `get_purchase_order` |
+| `create-purchase-order-tool` | `create_purchase_order` |
+| `send-purchase-order-tool` | `send_purchase_order` |
+| `receive-purchase-order-tool` | `receive_purchase_order` |
+| `list-work-orders-tool` | `list_work_orders` |
+| `start-work-order-tool` | `start_work_order` |
+| `create-product-tool` | `create_product` |
+| `reorder-helper-prompt` (prompt) | `reorder_helper` |
+
+New in 2.0.0: `email_order_invoice`, `record_payment`, `list_shipments`, `create_shipment`, `submit_purchase_order_for_approval`, `list_pending_approvals`, `decide_approval` and `delete_work_order`. The catalog is in [docs/mcp/README.md](docs/mcp/README.md). `laravel/mcp` is now a production dependency, so the MCP server is included in the release package and the Docker image.
+
+### Plugin assets
+
+Plugin UI bundles are published to `public/plugin-assets/{slug}` instead of `public/plugins/{slug}`. The app republishes active plugins' bundles and removes the old copies itself. On cPanel, the new `public_html/index.php` from the release package is required (step 5 above).
+
+Plugins now declare the minimum StockFlow version in `requires`, and it is enforced. The bundled `hello-world` plugin requires 2.0.0. Build-time plugins that imported the removed components `DropdownLink`, `NavLink`, `ResponsiveNavLink`, `SidebarNavItem` or `SidebarUserProfile` must be updated. See [docs/PLUGIN_DEVELOPMENT.md](docs/PLUGIN_DEVELOPMENT.md).
+
+### API reference access
+
+The interactive API reference at `/docs/api` now requires a signed-in user outside the `local` environment. Set `API_DOCS_PUBLIC=true` to make it public again. The OpenAPI file is also in the repository at `docs/api/openapi.yaml`.
+
+### Plugin marketplace
+
+Plugins > Marketplace installs and updates plugins from stockflow.com. Every package is verified against the marketplace signing public key configured in `config/marketplace.php` (override it with `STOCKFLOW_MARKETPLACE_PUBLIC_KEY`); the app never trusts a key the marketplace advertises. If the Marketplace tab says installs are off, no key is configured. Paid plugins need an stockflow.com account connected on the same tab.
+
+- **Signed manifest.** The marketplace signs each package's slug, version and sha256 together, not just the ZIP bytes. The package's `plugin.json` must declare the signed version, and an update must be newer than the installed version, so an older package cannot be installed as an update. Marketplaces or mirrors that sign only the ZIP bytes are refused.
+- **Marketplace updates only replace marketplace installs.** Update is offered only for plugins installed from the marketplace. A plugin you uploaded or copied in by hand is never overwritten, even if it has the same name as a marketplace plugin; delete it and install the marketplace version to switch.
+- **One organization administers plugins.** Plugins are shared by every organization on an installation, so installing, updating, uploading, activating, deactivating and deleting them needs Manage Plugins in the plugin administrator organization: `STOCKFLOW_PLUGIN_ADMIN_ORG`, or the first organization when unset. Single-organization installs are unaffected; on multi-organization installs, other organizations' admins can only browse plugins.
+- **Plugin pages always need sign-in.** A page registered with `register_page()` is always behind `auth`; a plugin's own `middleware` is added after it instead of replacing it. Pages under a reserved prefix (`api`, `portal`, `install`, `graphql`, `mcp`, `webhooks`, `plugins`, `plugin-assets`, the sign-in and password pages) or at a URI the app already uses are skipped and logged. Plugin author links are shown only for http(s) URLs, and marketplace icons only for https ones.
+
+### Currencies and money
+
+- **Products stored as USD by default move to your organization's currency.** In 1.0.x a product created through the REST API, GraphQL, MCP or the products import without a currency was saved as USD, whatever your organization's currency. The 2.0.0 migrations change every USD product of an organization whose currency is not USD to that organization's currency. Nothing changes for organizations whose currency is USD. **If you really price some products in USD in a non-USD organization**, open each one after upgrading and set its USD price under the product's additional currency prices (and set its currency back if you want USD to be its main one). New products created without a currency now take the organization's currency.
+- **Orders default to the organization's currency** on every surface. The REST API, GraphQL and MCP used to default to USD.
+- **Order lines without a unit price are priced in the order's currency**: the product's own price when the order is in the product's currency, otherwise the product's price for that currency. If the product has no price in the order's currency the order is rejected (`422` on `items.N.unit_price`) instead of silently using a price in another currency. Send `unit_price` for such lines.
+- **Money takes at most two decimal places.** Unit prices and costs, taxes, shipping, discount values (percentages included) and payment amounts with more decimals are rejected on the web forms, REST, GraphQL, MCP and imports. Calculated amounts are rounded half up to the cent (they used to be truncated).
+- **Totals are shown per currency.** The Outstanding Balances, dead stock, inventory valuation and category performance reports and the dashboard money figures no longer add amounts in different currencies together. Each figure is in your organization's currency with the other currencies listed beside it, and report exports have a Currency column (one row per currency where rows are totals).
+- **A failed import row no longer affects the others.** Each order in an order import commits on its own, and a product or user row that fails in the database is reported against that row while the rest of the file imports (on PostgreSQL it used to abort the rest).
+
+### Other behaviour changes
+
+- `/api/v1` accepts bearer tokens only. Browser sessions are not accepted there.
+- `POST /api/v1/purchase-orders/{id}/send` emails the supplier and returns `Purchase order sent`.
+- **Queued and sent emails.** Sending a purchase order, invoice or shipment email records `queued_at` (`invoice_queued_at`, `customer_notification_queued_at`); `sent_at` (`invoice_sent_at`, `customer_notified_at`) is set only when the mail is delivered, so it is empty until the queue runs. The MCP send tools say the email was queued and return `queued_at`. A purchase order still moves from draft to sent when it is queued.
+- **Plugins and the route cache.** Activating, deactivating or deleting a plugin rebuilds a cached route table (`php artisan route:cache`) so the plugin's pages appear or disappear straight away. If the rebuild fails, routes are left uncached. A plugin's main file now runs once for each application StockFlow boots rather than once per PHP process, so `route:cache` and `optimize` include plugin pages. Plugin authors: see [The main file](docs/PLUGIN_DEVELOPMENT.md#the-main-file).
+- **Secure session cookie on new installs.** `.env.example` now has `SESSION_SECURE_COOKIE=false`, so the web installer works over plain HTTP (it failed with 419 before). The installer writes `true` when the site is served over HTTPS or `APP_URL` starts with `https://`, and `false` otherwise. Existing `.env` files are not changed; production should run over HTTPS with `SESSION_SECURE_COOKIE=true`.
+- **Web installer: database and production settings.** The database step now migrates the database you enter (it switches the running request to that connection) and fails with an error if the tables are not there afterwards; before, with the shipped `DB_CONNECTION=sqlite` it could migrate into `database/database.sqlite` and report success. Finishing the installer writes `APP_ENV=production` and `APP_DEBUG=false` to `.env`. Existing installs are not affected; check that yours has both set.
+- **Cancelled orders in sales figures.** Sales Analysis (orders, revenue, items sold, average order value, top products, daily trend, period comparison, and their exports) and the dashboard's revenue this month leave cancelled orders out, as the payment position and the analytics reports already did. Figures for periods with cancelled orders are lower than in 1.0.x. Sales by status still lists cancelled orders.
+- **Sessions and cache before installation.** Until the installer has finished, sessions and the cache use files even when `SESSION_DRIVER` or `CACHE_STORE` is `database`, because those tables do not exist yet. Installed applications are unaffected.
+- Invoice PDFs are named after the invoice number (`INV-000001.pdf`).
+- REST reads of categories, locations and stock adjustments require `manage_categories`, `manage_locations` and `manage_stock`.
+- The MCP `create_product` tool requires `create_products`.
+- `settings.organization.users.*` redirects to `/users`, and the webhook `create` and `edit` routes were removed.
+- **Organization email settings.** Each organization's provider is used only for its own mail and never changes the instance's mail config. Mail carrying a sign-in or set-password link (staff password resets and invitations, portal invitations and password resets) always uses the instance mailer, so configure `MAIL_*` in `.env`. An organization with no usable provider uses the instance mailer. SendGrid now sends through its SMTP relay (`smtp.sendgrid.net`, user `apikey`) and "PHP mail" through the sendmail transport (`MAIL_SENDMAIL_PATH`). Mailgun needs `composer require symfony/mailgun-mailer symfony/http-client`; without them the instance mailer is used and a warning is logged.
+- **Document email limits.** Sending purchase orders and invoices (web, REST, MCP) is limited to 10 per user per minute and 500 per organization per day by default. Over the limit REST returns `429` with `error: rate_limited`. Adjust with the `DOCUMENT_EMAILS_*` variables above.
+- **API token minting.** `POST /api/v1/tokens` never grants more than the calling token and the user's permissions. Without `abilities`, an admin using an unrestricted token still gets `*`; a non-admin gets the explicit list of permissions they hold (previously `[]`), and a non-admin holding none gets `422`. Requesting `*` or an ability the caller lacks is a `422`. Existing tokens are unchanged.
+- **Approvals and tokens.** GraphQL `decideApproval` and `requestStockAdjustmentApproval` check token abilities like REST, and the approval listings (REST, GraphQL, MCP) only show request types the token has an ability for.
+- **Order self-approval.** The user who created an order cannot approve it (REST `422`, `error: self_approval`) unless they are an admin and the organization's approvals setting "admins can self-approve" is on (the default).
+- **User management.** Users with `edit_users` or `delete_users` who are not admins get `403` when editing or deleting an admin, a manager, or anyone holding permissions they lack.
+- **Scheduled reports.** Recipients must hold `view_reports` and the view permission of the report's data source; others are rejected when saving and skipped when sending. Review existing schedules after upgrading.
+- **Exports.** A generated export can only be downloaded by the user who requested it, or by an admin.
+- **Purchase order totals.** Editing a purchase order always recomputes its total from subtotal, tax and shipping, including REST and GraphQL edits that change only shipping or tax. A PO whose new total reaches the approval threshold needs approval again before it can be sent, and a cleared tax or shipping is stored as 0.
+- **Spreadsheet imports.** Laravel Excel is now 4.x with PhpSpreadsheet 5.x (fixes CVE-2026-59933 and related advisories). Imports pick the CSV, XLSX or XLS reader from the file's detected content, not its name, and the file name must end in `.csv`, `.txt`, `.xlsx` or `.xls`. Custom code that implements Laravel Excel concerns must match the 4.x signatures (for example `ToCollection::collection(): void`).
+- **Shipments and warehouse access.** A user limited to some warehouses can only create shipments from those warehouses (web, REST and MCP return 403 otherwise).
+- **Warehouse permissions.** The web warehouse pages check `create_warehouses`, `edit_warehouses` and `delete_warehouses` for creating, editing and deleting, as the REST API already did. Before, `view_warehouses` alone allowed all three. Grant those permissions to any custom role that should keep managing warehouses.
+- **Database errors.** A database error during a web, REST or GraphQL action is logged and answered with the standard error page or an HTTP 500, instead of showing its SQL in a message or returning it in a 422. REST clients that treated every 422 from receiving, transfers, audits, work orders or order actions as a business refusal now see real failures as 500s.
+- **Products sold by variant.** Their stock is the sum of their active variants' stock wherever stock is shown, valued or compared with `min_stock` and `reorder_point` (dashboard, reports, reorder suggestions, low-stock filters). `products.stock` itself is unchanged, and the REST and GraphQL `stock` field still returns it; read `total_stock` for the figure the app shows.
+- **Sales Analysis exports.** The daily, status and top products exports have a Currency column after the first column (after SKU for products), and a day or status with orders in two currencies has one line per currency.
+- **Receivables exports.** Both receivables exports have a Currency column after Customer.
+- **Regional settings.** Currency and timezone are chosen from lists: a currency from `config/currencies.php` (or the one the organization already has) and a timezone PHP recognises. Saving an unknown code or timezone name is refused.
+- **Localized validation messages.** Web and REST validation errors (the `message` and `errors` of a 422) are in the user's saved language, for REST the language of the token's user. Clients that match English error text should match on field names instead. The `lang/` directory is new; the cPanel and in-app updaters already copy it.
+
+### License
+
+StockFlow 2.0.0 and later are licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (AGPL-3.0-only). Releases up to and including 1.0.8 remain under MIT. If you modify StockFlow and let others use it over a network, the AGPL requires you to offer them the source of your modified version.
+
+### Getting help
+
+- [GitHub Issues](https://github.com/itscasaa/StockFlow/issues)
+- [Contributing Guide](CONTRIBUTING.md)

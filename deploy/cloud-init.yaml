@@ -1,0 +1,23 @@
+#cloud-config
+# StockFlow on a fresh cloud server (DigitalOcean, Hetzner, Vultr, Linode,
+# AWS EC2 and other providers that accept cloud-init "user data").
+#
+# Create an Ubuntu 24.04 server (x86_64, 2 GB memory recommended), paste this
+# file into the User data field, and open http://SERVER-IP:8080/install a few
+# minutes after it boots. The installer asks for the setup token:
+# `sudo grep STOCKFLOW_SETUP_TOKEN /opt/stockflow/.env` on the server.
+# Progress: /opt/stockflow/install.log, or /var/log/cloud-init-output.log.
+#
+# For HTTPS, point a DNS record at the server first and add
+# `--domain inventory.example.com` to the install command below. To pin a
+# release, add `--version 2.9.0`.
+
+package_update: true
+packages:
+  - curl
+  - ca-certificates
+  - openssl
+
+runcmd:
+  - curl -fsSL https://stockflow.com/install.sh -o /root/stockflow-install.sh
+  - bash /root/stockflow-install.sh --yes

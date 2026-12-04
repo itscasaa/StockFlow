@@ -1,0 +1,622 @@
+<script setup>
+import { useId as useFieldId } from 'vue';
+const fieldIdPrefix = useFieldId();
+import AppLayout from '@/Layouts/AppLayout.vue';
+import PageHeader from '@/Components/ui/PageHeader.vue';
+import Card from '@/Components/ui/Card.vue';
+import Button from '@/Components/ui/Button.vue';
+import Badge from '@/Components/ui/Badge.vue';
+import PluginSlot from '@/Components/PluginSlot.vue';
+import ProductFormActions from '@/Components/Products/ProductFormActions.vue';
+import ProductVariantManager from '@/Components/ProductVariantManager.vue';
+import ProductSupplierManager from '@/Components/ProductSupplierManager.vue';
+import QuickAddModal from '@/Components/QuickAddModal.vue';
+import SKUGeneratorModal from '@/Components/SKUGeneratorModal.vue';
+import { Head, Link, useForm, router, usePage } from '@inertiajs/vue3';
+import { ref, computed } from 'vue';
+import { useI18n } from 'vue-i18n';
+import { formatPercent } from '@/lib/reportFormat';
+import { usePermissions } from '@/composables/usePermissions';
+import axios from 'axios';
+import ImageUploader from '@/Components/ImageUploader.vue';
+import ProductTaxFields from '@/Components/ProductTaxFields.vue';
+import { formatMoney } from '@/lib/money';
+import { ArrowLeft, Eye, Zap, ChevronDown, Layers, Info, X, Trash2 } from '@lucide/vue';
+
+const { t } = useI18n();
+const { hasPermission } = usePermissions();
+
+const props = defineProps({
+    product: Object,
+    categories: Array,
+    locations: Array,
+    suppliers: { type: Array, default: () => [] },
+    currencies: Object,
+    defaultCurrency: String,
+    barcodeTypes: { type: Array, default: () => [] },
+    pluginComponents: Object,
+    backordersEnabled: { type: Boolean, default: false },
+});
+
+// Prepare existing options and variants for the variant manager
+const prepareExistingOptions = () => {
+    return (props.product.options || []).map(opt => ({
+        id: opt.id,
+        name: opt.name,
+        values: opt.values,
+        position: opt.position
+    }));
+};
+
+const prepareExistingVariants = () => {
+    return (props.product.variants || []).map(v => ({
+        id: v.id,
+        option_values: v.option_values,
+        title: v.title,
+        sku: v.sku || '',
+        barcode: v.barcode || '',
+        price: v.price,
+        purchase_price: v.purchase_price,
+        stock: v.stock || 0,
+        min_stock: v.min_stock || 0,
+        is_active: v.is_active ?? true,
+        position: v.position
+    }));
+};
+
+// Existing supplier links, primary first, in the shape the form submits
+const prepareExistingSuppliers = () => {
+    return [...(props.product.suppliers || [])]
+        .sort((a, b) => Number(b.pivot?.is_primary) - Number(a.pivot?.is_primary))
+        .map(s => ({
+            supplier_id: s.id,
+            supplier_sku: s.pivot?.supplier_sku || '',
+            cost_price: s.pivot?.cost_price ?? '',
+            cost_currency: s.pivot?.cost_currency || s.currency || '',
+            lead_time_days: s.pivot?.lead_time_days ?? '',
+            minimum_order_quantity: s.pivot?.minimum_order_quantity ?? '',
+            is_primary: !!s.pivot?.is_primary,
+        }));
+};
+
+const form = useForm({
+    name: props.product.name,
+    description: props.product.description,
+    sku: props.product.sku,
+    price: props.product.price,
+    purchase_price: props.product.purchase_price || '',
+    tax_rate: props.product.tax_rate != null ? parseFloat(props.product.tax_rate) : '',
+    // No `stock`: on-hand changes only through stock adjustments.
+    min_stock: props.product.min_stock,
+    reorder_point: props.product.reorder_point || '',
+    reorder_quantity: props.product.reorder_quantity || '',
+    allow_backorder: !!props.product.allow_backorder,
+    release_date: props.product.release_date ?? '',
+    category_id: props.product.category_id,
+    location_id: props.product.location_id,
+    barcode: props.product.barcode || '',
+    barcode_type: props.product.barcode_type || '',
+    notes: props.product.notes || '',
+    images: (props.product.images || []).map((path, index) => ({
+        url: props.product.image_urls[index],
+        preview: props.product.image_urls[index],
+        name: path.split('/').pop(),
+        size: 0
+    })),
+    has_variants: props.product.has_variants || false,
+    tracking_type: props.product.tracking_type || 'none',
+    type: props.product.type || 'standard',
+    options: prepareExistingOptions(),
+    variants: prepareExistingVariants(),
+    suppliers: prepareExistingSuppliers(),
+});
+
+// Variant management
+const showVariantSection = ref(props.product.has_variants || false);
+const variantData = ref({
+    options: prepareExistingOptions(),
+    variants: prepareExistingVariants()
+});
+
+const toggleVariants = () => {
+    showVariantSection.value = !showVariantSection.value;
+    form.has_variants = showVariantSection.value;
+};
+
+const updateVariantData = (data) => {
+    variantData.value = data;
+    form.options = data.options.map((opt, idx) => ({
+        id: opt.id || null,
+        name: opt.name,
+        values: opt.values,
+        position: idx
+    }));
+    form.variants = data.variants.map((v, idx) => ({
+        id: v.id || null,
+        option_values: v.option_values,
+        title: v.title,
+        sku: v.sku,
+        barcode: v.barcode,
+        price: v.price,
+        purchase_price: v.purchase_price,
+        stock: v.stock,
+        min_stock: v.min_stock,
+        is_active: v.is_active,
+        position: idx
+    }));
+};
+
+const getCurrencySymbol = (code) => {
+    return props.currencies?.[code]?.symbol || code || '$';
+};
+
+// Quick-add modals
+const showCategoryModal = ref(false);
+const showLocationModal = ref(false);
+const categoryForm = ref({ name: '', description: '' });
+const page = usePage();
+const locationWarehouses = computed(() => page.props.warehouses || []);
+const newLocationForm = () => ({
+    name: '', code: '', description: '',
+    warehouse_id: page.props.activeWarehouseId
+        || locationWarehouses.value.find(warehouse => warehouse.is_default)?.id || '',
+});
+const locationForm = ref(newLocationForm());
+const locationErrors = ref({});
+const categoryLoading = ref(false);
+const locationLoading = ref(false);
+
+// SKU Generator
+const showSKUGenerator = ref(false);
+
+const applySKUFromModal = (sku) => {
+    form.sku = sku;
+};
+
+const createCategory = async () => {
+    categoryLoading.value = true;
+    try {
+        const response = await axios.post(route('categories.store'), categoryForm.value, {
+            headers: { 'Accept': 'application/json' }
+        });
+
+        if (response.data.success) {
+            router.reload({ only: ['categories'] });
+            form.category_id = response.data.category.id;
+            showCategoryModal.value = false;
+            categoryForm.value = { name: '', description: '' };
+        }
+    } catch (error) {
+        console.error('Error creating category:', error);
+        alert(t('products.form.createCategoryFailed'));
+    } finally {
+        categoryLoading.value = false;
+    }
+};
+
+const createLocation = async () => {
+    locationErrors.value = {};
+    locationLoading.value = true;
+    try {
+        const response = await axios.post(route('locations.store'), locationForm.value, {
+            headers: { 'Accept': 'application/json' }
+        });
+
+        if (response.data.success) {
+            router.reload({ only: ['locations'] });
+            form.location_id = response.data.location.id;
+            showLocationModal.value = false;
+            locationForm.value = newLocationForm();
+        }
+    } catch (error) {
+        if (error.response?.status === 422) {
+            locationErrors.value = error.response.data.errors || {};
+        } else {
+            alert(t('products.form.createLocationFailed'));
+        }
+    } finally {
+        locationLoading.value = false;
+    }
+};
+
+// Save returns to the product list; "Save and view" (#461) opens the
+// product's page instead.
+const submit = (redirectTo = null) => {
+    form
+        .transform((data) => (redirectTo ? { ...data, redirect_to: redirectTo } : data))
+        .put(route('products.update', props.product.id), {
+            preserveScroll: true,
+        });
+};
+
+const fieldLabel = 'mb-1 block text-sm font-medium text-text-secondary';
+const fieldInput = 'h-9 w-full rounded-md border border-border-subtle bg-surface-canvas px-3 text-sm text-text-primary placeholder:text-text-tertiary ds-focus-ring';
+const fieldArea = 'w-full rounded-md border border-border-subtle bg-surface-canvas px-3 py-2 text-sm text-text-primary placeholder:text-text-tertiary ds-focus-ring';
+const fieldError = 'mt-1 text-xs text-status-danger';
+</script>
+
+<template>
+    <Head :title="`${t('products.edit.title')} - ${product.name}`" />
+
+    <AppLayout>
+        <template #header>
+            <div class="flex items-center gap-2 text-xs">
+                <Link data-crumb-root :href="route('products.index')" class="text-text-tertiary hover:text-text-primary">{{ t('nav.sections.workspace') }}</Link>
+                <span class="text-text-tertiary">/</span>
+                <Link :href="route('products.index')" class="text-text-tertiary hover:text-text-primary">{{ t('products.title') }}</Link>
+                <span class="text-text-tertiary">/</span>
+                <span class="font-medium text-text-primary">{{ product.name }}</span>
+            </div>
+        </template>
+
+        <PageHeader :title="t('products.edit.title')" :description="product.name">
+            <template #actions>
+                <Button variant="secondary" size="sm" as="Link" :href="route('products.show', product.id)">
+                    <Eye :size="14" />
+                    {{ t('common.view') }}
+                </Button>
+                <Button variant="secondary" size="sm" as="Link" :href="route('products.index')">
+                    <ArrowLeft :size="14" />
+                    {{ t('products.edit.backToInventory') }}
+                </Button>
+            </template>
+        </PageHeader>
+
+        <!-- Plugin Slot: Header -->
+        <PluginSlot slot="header" :components="pluginComponents?.header" />
+
+        <!-- Plugin Slot: Before Form -->
+        <PluginSlot slot="before-form" :components="pluginComponents?.beforeForm" />
+
+        <form @submit.prevent="submit()" class="mt-6 [&_:focus]:scroll-mb-28">
+            <div class="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+                <!-- Basic Information -->
+                <Card :padded="false" class="@container lg:col-span-2">
+                    <div class="px-5 pt-5"><h2 class="text-balance text-sm font-semibold text-text-primary">{{ t('products.create.basicInfo') }}</h2></div>
+                    <div class="space-y-4 p-5">
+                        <!-- Product Name -->
+                        <div>
+                            <label for="name" :class="fieldLabel">
+                                {{ t('products.create.productName') }} <span class="text-status-danger">*</span>
+                            </label>
+                            <input id="name" v-model="form.name" type="text" :class="fieldInput" required />
+                            <p v-if="form.errors.name" :class="fieldError">{{ form.errors.name }}</p>
+                        </div>
+
+                        <!-- SKU -->
+                        <div>
+                            <div class="mb-1 flex items-center justify-between">
+                                <label for="sku" class="block text-sm font-medium text-text-secondary">
+                                    {{ t('products.create.sku') }} <span class="text-status-danger">*</span>
+                                </label>
+                                <button
+                                    type="button"
+                                    @click="showSKUGenerator = true"
+                                    class="flex items-center gap-1 text-xs font-medium text-brand hover:text-brand-hover"
+                                >
+                                    <Zap :size="12" />
+                                    {{ t('products.create.generateSku') }}
+                                </button>
+                            </div>
+                            <input id="sku" v-model="form.sku" type="text" :class="fieldInput" required />
+                            <p v-if="form.errors.sku" :class="fieldError">{{ form.errors.sku }}</p>
+                        </div>
+
+                        <div class="grid grid-cols-1 gap-4 @sm:grid-cols-2">
+                            <!-- Barcode -->
+                            <div>
+                                <label for="barcode" :class="fieldLabel">{{ t('products.create.barcode') }}</label>
+                                <input id="barcode" v-model="form.barcode" type="text" :class="fieldInput" />
+                                <p v-if="form.errors.barcode" :class="fieldError">{{ form.errors.barcode }}</p>
+                            </div>
+
+                            <!-- Barcode Type -->
+                            <div>
+                                <label for="barcode_type" :class="fieldLabel">{{ t('products.create.barcodeType') }}</label>
+                                <select id="barcode_type" v-model="form.barcode_type" :class="fieldInput">
+                                    <option value="">{{ t('products.create.barcodeTypeAuto') }}</option>
+                                    <option v-for="bt in barcodeTypes" :key="bt.value" :value="bt.value">{{ bt.label }}</option>
+                                </select>
+                                <p v-if="form.errors.barcode_type" :class="fieldError">{{ form.errors.barcode_type }}</p>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 gap-4 @sm:grid-cols-2">
+                            <!-- Product Type -->
+                            <div>
+                                <label for="type" :class="fieldLabel">{{ t('products.form.productType') }}</label>
+                                <select id="type" v-model="form.type" :class="fieldInput">
+                                    <option value="standard">{{ t('products.types.standard') }}</option>
+                                    <option value="kit">{{ t('products.types.kit') }}</option>
+                                    <option value="assembly">{{ t('products.types.assembly') }}</option>
+                                </select>
+                                <p class="mt-1 text-xs text-text-tertiary">
+                                    {{ t('products.form.productTypeHint') }}
+                                </p>
+                                <p v-if="form.errors.type" :class="fieldError">{{ form.errors.type }}</p>
+                            </div>
+
+                            <!-- Category -->
+                            <div>
+                                <div class="mb-1 flex items-center justify-between">
+                                    <label for="category" class="block text-sm font-medium text-text-secondary">
+                                        {{ t('products.category') }}
+                                    </label>
+                                    <button
+                                        type="button"
+                                        @click="showCategoryModal = true"
+                                        class="text-xs font-medium text-brand hover:text-brand-hover"
+                                    >
+                                        {{ t('products.create.quickAdd') }}
+                                    </button>
+                                </div>
+                                <select id="category" v-model="form.category_id" :class="fieldInput">
+                                    <option value="">{{ t('products.create.selectCategory') }}</option>
+                                    <option v-for="category in categories" :key="category.id" :value="category.id">
+                                        {{ category.name }}
+                                    </option>
+                                </select>
+                                <p v-if="form.errors.category_id" :class="fieldError">{{ form.errors.category_id }}</p>
+                            </div>
+                        </div>
+
+                        <!-- Description -->
+                        <div>
+                            <label for="description" :class="fieldLabel">{{ t('products.create.description') }}</label>
+                            <textarea id="description" v-model="form.description" rows="4" :class="fieldArea"></textarea>
+                            <p v-if="form.errors.description" :class="fieldError">{{ form.errors.description }}</p>
+                        </div>
+                    </div>
+                </Card>
+
+                <!-- Product Images (Full Width) -->
+                <Card :padded="false" class="lg:col-span-2">
+                    <div class="px-5 pt-5"><h2 class="text-balance text-sm font-semibold text-text-primary">{{ t('products.create.productImages') }}</h2></div>
+                    <div class="p-5">
+                        <ImageUploader
+                            v-model="form.images"
+                            :max-images="5"
+                            :max-size-in-m-b="5"
+                        />
+                        <p v-if="form.errors.images" :class="fieldError">{{ form.errors.images }}</p>
+                    </div>
+                </Card>
+
+                <!-- Product Variants Section (Full Width) -->
+                <Card :padded="false" class="lg:col-span-2">
+                    <button
+                        type="button"
+                        @click="toggleVariants"
+                        class="flex w-full items-center justify-between p-5 transition-colors hover:bg-surface-sunken"
+                    >
+                        <div class="flex items-center gap-3">
+                            <Layers :size="18" class="text-text-tertiary" />
+                            <span class="text-sm font-semibold text-text-primary">
+                                {{ t('products.create.productVariants') }}
+                            </span>
+                            <Badge v-if="form.variants.length > 0" variant="brand" size="sm">
+                                {{ t('products.variantsCount', { count: form.variants.length }, form.variants.length) }}
+                            </Badge>
+                        </div>
+                        <ChevronDown
+                            :size="18"
+                            :class="['text-text-tertiary transition-transform', showVariantSection ? 'rotate-180' : '']"
+                        />
+                    </button>
+
+                    <div v-if="showVariantSection" class="border-t border-border-subtle p-5">
+                        <p class="mb-4 text-sm text-text-tertiary">
+                            {{ t('products.create.variantHint') }}
+                        </p>
+
+                        <!-- Note about stock tracking -->
+                        <div v-if="form.variants.length > 0" class="mb-4 rounded-lg border border-status-info/20 bg-status-info-soft p-3">
+                            <p class="flex items-center gap-1.5 text-sm text-status-info">
+                                <Info :size="16" />
+                                {{ t('products.create.variantStockHint') }}
+                            </p>
+                        </div>
+
+                        <ProductVariantManager
+                            :model-value="variantData"
+                            @update:model-value="updateVariantData"
+                            :product-price="form.price"
+                            :product-purchase-price="form.purchase_price"
+                            :currency-symbol="getCurrencySymbol(product.currency || defaultCurrency)"
+                            lock-existing-stock
+                            :lock-new-stock="!hasPermission('manage_stock')"
+                        />
+                    </div>
+                </Card>
+
+                <!-- Notes (Full Width) -->
+                <Card :padded="false" class="lg:col-span-2">
+                    <div class="px-5 pt-5"><h2 class="text-balance text-sm font-semibold text-text-primary">{{ t('common.notes') }}</h2></div>
+                    <div class="p-5">
+                        <textarea
+                            id="notes"
+                            v-model="form.notes"
+                            rows="3"
+                            :class="fieldArea"
+                            :placeholder="t('products.create.notesPlaceholder')"
+                        ></textarea>
+                        <p v-if="form.errors.notes" :class="fieldError">{{ form.errors.notes }}</p>
+                    </div>
+                </Card>
+            </div>
+
+            <ProductFormActions
+                :label="t('products.edit.updateProduct')"
+                :cancel-href="route('products.index')"
+                :processing="form.processing"
+            >
+                <template #actions>
+                    <Button
+                        type="button"
+                        variant="secondary"
+                        :disabled="form.processing"
+                        class="h-auto min-h-11 flex-1 whitespace-normal py-2.5 sm:h-10 sm:min-h-10 sm:flex-none sm:py-0"
+                        @click="submit('show')"
+                    >
+                        {{ t('products.edit.saveAndView') }}
+                    </Button>
+                </template>
+            </ProductFormActions>
+        </form>
+
+        <!-- Plugin Slot: After Form -->
+        <PluginSlot slot="after-form" :components="pluginComponents?.afterForm" />
+
+        <!-- Category Quick-Add Modal -->
+        <div v-if="showCategoryModal" class="fixed inset-0 z-50 overflow-y-auto" @click="showCategoryModal = false">
+            <div class="flex min-h-screen items-center justify-center px-4">
+                <div class="fixed inset-0 bg-black/50 transition-opacity"></div>
+
+                <Card class="relative w-full max-w-md shadow-xl" @click.stop>
+                    <div class="mb-4 flex items-center justify-between">
+                        <h2 class="text-base font-semibold text-text-primary">
+                            {{ t('products.quickAddCategory.title') }}
+                        </h2>
+                        <button
+                            @click="showCategoryModal = false"
+                            class="rounded-md p-1.5 text-text-tertiary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                        >
+                            <X :size="18" />
+                        </button>
+                    </div>
+
+                    <div class="space-y-4">
+                        <div>
+                            <label :for="fieldIdPrefix + '-1'" :class="fieldLabel">
+                                {{ t('products.quickAddCategory.categoryName') }} <span class="text-status-danger">*</span>
+                            </label>
+                            <input :id="fieldIdPrefix + '-1'"
+                                v-model="categoryForm.name"
+                                type="text"
+                                :class="fieldInput"
+                                :placeholder="t('products.quickAddCategory.placeholder')"
+                                required
+                            />
+                        </div>
+
+                        <div>
+                            <label :for="fieldIdPrefix + '-2'" :class="fieldLabel">{{ t('common.description') }}</label>
+                            <textarea :id="fieldIdPrefix + '-2'"
+                                v-model="categoryForm.description"
+                                rows="3"
+                                :class="fieldArea"
+                                :placeholder="t('products.quickAddCategory.descPlaceholder')"
+                            ></textarea>
+                        </div>
+
+                        <div class="mt-6 flex justify-end gap-3">
+                            <Button type="button" variant="secondary" @click="showCategoryModal = false">
+                                {{ t('common.cancel') }}
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="default"
+                                @click="createCategory"
+                                :loading="categoryLoading"
+                                :disabled="categoryLoading || !categoryForm.name"
+                            >
+                                {{ categoryLoading ? t('common.creating') : t('categories.createCategory') }}
+                            </Button>
+                        </div>
+                    </div>
+                </Card>
+            </div>
+        </div>
+
+        <!-- Location Quick-Add Modal -->
+        <div v-if="showLocationModal" class="fixed inset-0 z-50 overflow-y-auto" @click="showLocationModal = false">
+            <div class="flex min-h-screen items-center justify-center px-4">
+                <div class="fixed inset-0 bg-black/50 transition-opacity"></div>
+
+                <Card class="relative w-full max-w-md shadow-xl" @click.stop>
+                    <div class="mb-4 flex items-center justify-between">
+                        <h2 class="text-base font-semibold text-text-primary">
+                            {{ t('products.quickAddLocation.title') }}
+                        </h2>
+                        <button
+                            @click="showLocationModal = false"
+                            class="rounded-md p-1.5 text-text-tertiary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                        >
+                            <X :size="18" />
+                        </button>
+                    </div>
+
+                    <div class="space-y-4">
+                        <div>
+                            <label for="quick-location-warehouse" :class="fieldLabel">{{ t('locations.warehouse') }}</label>
+                            <select id="quick-location-warehouse" v-model="locationForm.warehouse_id" :class="fieldInput">
+                                <option value="">{{ t('locations.noWarehouse') }}</option>
+                                <option v-for="warehouse in locationWarehouses" :key="warehouse.id" :value="warehouse.id">{{ warehouse.name }}</option>
+                            </select>
+                        </div>
+                        <p v-for="(errors, field) in locationErrors" :key="field" :class="fieldError" role="alert">{{ errors[0] }}</p>
+                        <div>
+                            <label :for="fieldIdPrefix + '-3'" :class="fieldLabel">
+                                {{ t('products.quickAddLocation.locationName') }} <span class="text-status-danger">*</span>
+                            </label>
+                            <input :id="fieldIdPrefix + '-3'"
+                                v-model="locationForm.name"
+                                type="text"
+                                :class="fieldInput"
+                                :placeholder="t('products.quickAddLocation.namePlaceholder')"
+                                required
+                            />
+                        </div>
+
+                        <div>
+                            <label :for="fieldIdPrefix + '-4'" :class="fieldLabel">
+                                {{ t('products.quickAddLocation.locationCode') }} <span class="text-status-danger">*</span>
+                            </label>
+                            <input :id="fieldIdPrefix + '-4'"
+                                v-model="locationForm.code"
+                                type="text"
+                                :class="fieldInput"
+                                :placeholder="t('products.quickAddLocation.codePlaceholder')"
+                                required
+                            />
+                        </div>
+
+                        <div>
+                            <label :for="fieldIdPrefix + '-5'" :class="fieldLabel">{{ t('common.description') }}</label>
+                            <textarea :id="fieldIdPrefix + '-5'"
+                                v-model="locationForm.description"
+                                rows="3"
+                                :class="fieldArea"
+                                :placeholder="t('products.quickAddLocation.descPlaceholder')"
+                            ></textarea>
+                        </div>
+
+                        <div class="mt-6 flex justify-end gap-3">
+                            <Button type="button" variant="secondary" @click="showLocationModal = false">
+                                {{ t('common.cancel') }}
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="default"
+                                @click="createLocation"
+                                :loading="locationLoading"
+                                :disabled="locationLoading || !locationForm.name || !locationForm.code"
+                            >
+                                {{ locationLoading ? t('common.creating') : t('locations.createLocation') }}
+                            </Button>
+                        </div>
+                    </div>
+                </Card>
+            </div>
+        </div>
+
+        <!-- SKU Generator Modal -->
+        <SKUGeneratorModal
+            :show="showSKUGenerator"
+            :product-name="form.name"
+            :category-id="form.category_id"
+            @apply="applySKUFromModal"
+            @close="showSKUGenerator = false"
+        />
+    </AppLayout>
+</template>

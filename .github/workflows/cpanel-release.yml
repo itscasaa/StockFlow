@@ -1,0 +1,278 @@
+name: Build cPanel Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    # Build and check the package whenever the packaging changes, so a
+    # broken package is caught before a tag is pushed.
+    paths:
+      - 'VERSION'
+      - 'docs/releases/**'
+      - 'deploy/cpanel/**'
+      - '.github/workflows/cpanel-release.yml'
+      - 'app/Services/Update/**'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g., 1.0.0)'
+        required: false
+        default: 'dev'
+
+permissions:
+  contents: read
+
+# The release is built and signed in two jobs. `build` runs Composer, npm
+# and third-party actions, so it gets no secrets, a read-only token and no
+# dependency cache. `sign-and-release` holds the update signing key and the
+# write token; it runs no project dependencies and only first-party actions
+# plus the release action, and checks the package again before signing it.
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          extensions: mbstring, xml, ctype, iconv, intl, pdo_sqlite, pdo_mysql, dom, filter, gd, json, libxml, openssl, pcre, phar, tokenizer, zip, sodium
+          coverage: none
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - name: Install Composer dependencies (production)
+        run: composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist
+
+      # /mcp is served by laravel/mcp; a dev-only dependency would silently
+      # drop the MCP server from the release ZIP.
+      - name: Verify the MCP server ships without dev dependencies
+        run: |
+          php -r 'require "vendor/autoload.php"; foreach (["Laravel\\Mcp\\Server", "Laravel\\Mcp\\Facades\\Mcp", "App\\Mcp\\Servers\\StockFlowServer"] as $c) { if (! class_exists($c)) { fwrite(STDERR, "$c is missing from the --no-dev install\n"); exit(1); } } echo "MCP server classes present\n";'
+
+      - name: Install NPM dependencies
+        run: npm ci
+
+      - name: Build frontend assets
+        run: npm run build
+
+      - name: Rebuild bundled plugin UI assets
+        run: |
+          npm run build:plugin:hello-world
+          npm run build:plugin:tax-billing
+
+      - name: Determine version
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF_TYPE" == "tag" ]]; then
+            echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+            echo "tag_name=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+          elif [[ -n "$REQUESTED_VERSION" && "$REQUESTED_VERSION" != "dev" ]]; then
+            echo "version=$REQUESTED_VERSION" >> $GITHUB_OUTPUT
+            echo "tag_name=v$REQUESTED_VERSION" >> $GITHUB_OUTPUT
+          else
+            echo "version=dev-$(date +%Y%m%d%H%M%S)" >> $GITHUB_OUTPUT
+            echo "tag_name=dev" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Check the planned source version has release notes
+        run: |
+          source_version="$(tr -d '\r\n' < VERSION)"
+          [[ "$source_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test -s "docs/releases/$source_version.md"
+
+      - name: Build the cPanel package
+        # deploy/cpanel/build-release.php lays out stockflow/ + public_html/,
+        # writes release.json (version, layout, min_php) for the in-app
+        # updater, zips it and verifies the result.
+        run: php deploy/cpanel/build-release.php --version="${{ steps.version.outputs.version }}" --out=.
+
+      - name: Check the package contents
+        # Fails on forbidden paths (.env files, tests, e2e, screenshots,
+        # docker, dev dependencies, runtime state) or missing pieces.
+        run: |
+          unzip -l "stockflow-cpanel-${{ steps.version.outputs.version }}.zip" | tail -n 3
+          unzip -p "stockflow-cpanel-${{ steps.version.outputs.version }}.zip" release.json
+          php deploy/cpanel/build-release.php --verify="stockflow-cpanel-${{ steps.version.outputs.version }}.zip" --version="${{ steps.version.outputs.version }}"
+
+      - name: Verify bundled plugin assets in the release package
+        env:
+          RELEASE_ZIP: stockflow-cpanel-${{ steps.version.outputs.version }}.zip
+        run: |
+          for plugin in hello-world tax-billing; do
+            test "$(unzip -p "$RELEASE_ZIP" "stockflow/plugins/$plugin/dist/plugin.js" | wc -c)" -gt 0
+            test "$(unzip -p "$RELEASE_ZIP" "stockflow/plugins/$plugin/dist/plugin.css" | wc -c)" -gt 0
+          done
+
+      - name: Package the hello-world example plugin
+        run: |
+          # Single top-level hello-world/ folder, as the plugin uploader expects.
+          (cd plugins && zip -r ../hello-world-plugin.zip hello-world -x 'hello-world/ui/node_modules/*')
+          unzip -l hello-world-plugin.zip
+
+      - name: Record package checksums
+        run: sha256sum "stockflow-cpanel-${{ steps.version.outputs.version }}.zip" hello-world-plugin.zip | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stockflow-cpanel-${{ steps.version.outputs.version }}
+          path: |
+            stockflow-cpanel-${{ steps.version.outputs.version }}.zip
+            hello-world-plugin.zip
+          retention-days: 30
+          if-no-files-found: ignore
+
+  sign-and-release:
+    needs: build
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.version != 'dev')
+    runs-on: ubuntu-latest
+    # Gate the signing key behind a protected environment (required reviewer,
+    # deployment restricted to release tags). Until the secret is moved into
+    # the environment, the job still reads the repository-level secret.
+    environment: release
+    permissions:
+      contents: write
+
+    steps:
+      # Release metadata, the package verifier and the public key all come
+      # from this clean checkout, never from the build job's artifact.
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify published releases come from main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo "::error::Published releases must use a commit merged into main."
+            exit 1
+          fi
+
+      - name: Determine version
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF_TYPE" == "tag" ]]; then
+            echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+            echo "tag_name=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$REQUESTED_VERSION" >> "$GITHUB_OUTPUT"
+            echo "tag_name=v$REQUESTED_VERSION" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check release version and notes
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag_name }}
+        run: |
+          test "$(tr -d '\r\n' < VERSION)" = "$RELEASE_VERSION"
+          test -s "docs/releases/$RELEASE_VERSION.md"
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$(git rev-parse HEAD)"
+          fi
+
+      - name: Download the built package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stockflow-cpanel-${{ steps.version.outputs.version }}
+          path: ${{ runner.temp }}/release-assets
+
+      # The runner's preinstalled PHP is used so no third-party action runs
+      # in this job. The verifier needs only ZipArchive and libsodium.
+      - name: Check the signing toolchain
+        run: |
+          php -r 'foreach (["zip", "sodium"] as $e) { if (! extension_loaded($e)) { fwrite(STDERR, "PHP extension $e is not available\n"); exit(1); } } echo PHP_VERSION, "\n";'
+
+      - name: Verify the package before signing
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          release_zip="$RUNNER_TEMP/release-assets/stockflow-cpanel-$RELEASE_VERSION.zip"
+          plugin_zip="$RUNNER_TEMP/release-assets/hello-world-plugin.zip"
+          for f in "$release_zip" "$plugin_zip"; do
+            if [ ! -f "$f" ] || [ -L "$f" ]; then
+              echo "::error::Expected $(basename "$f") in the build artifact."
+              exit 1
+            fi
+          done
+          sha256sum "$release_zip" "$plugin_zip"
+          php deploy/cpanel/build-release.php --verify="$release_zip" --version="$RELEASE_VERSION"
+          for plugin in hello-world tax-billing; do
+            test "$(unzip -p "$release_zip" "stockflow/plugins/$plugin/dist/plugin.js" | wc -c)" -gt 0
+            test "$(unzip -p "$release_zip" "stockflow/plugins/$plugin/dist/plugin.css" | wc -c)" -gt 0
+          done
+          # Single top-level hello-world/ folder, as the plugin uploader expects.
+          plugin_entries="$(unzip -Z1 "$plugin_zip")"
+          test -n "$plugin_entries"
+          if printf '%s\n' "$plugin_entries" | grep -qv '^hello-world/'; then
+            echo "::error::hello-world-plugin.zip has entries outside hello-world/."
+            exit 1
+          fi
+
+      - name: Sign release zip
+        env:
+          STOCKFLOW_UPDATE_SECRET_KEY: ${{ secrets.STOCKFLOW_UPDATE_SECRET_KEY }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          RELEASE_ZIP="$RUNNER_TEMP/release-assets/stockflow-cpanel-$RELEASE_VERSION.zip"
+          export RELEASE_ZIP
+          if [ -z "$STOCKFLOW_UPDATE_SECRET_KEY" ]; then
+            echo "::error::STOCKFLOW_UPDATE_SECRET_KEY is required to publish a signed release."
+            exit 1
+          fi
+          # Detached Ed25519 signature over the exact zip bytes, base64-encoded
+          # into <zip>.sig — the format App\Support\ReleaseSignatureVerifier
+          # expects. Done with raw libsodium (no Laravel boot needed in CI).
+          # The key must match the public key in this checkout's .env.example.
+          php -r '$s = base64_decode(trim(getenv("STOCKFLOW_UPDATE_SECRET_KEY")), true); if ($s === false || strlen($s) !== SODIUM_CRYPTO_SIGN_SECRETKEYBYTES) { fwrite(STDERR, "Invalid STOCKFLOW_UPDATE_SECRET_KEY\n"); exit(1); } preg_match("/^STOCKFLOW_UPDATE_PUBLIC_KEY=(.+)$/m", file_get_contents(".env.example"), $m); $p = base64_decode(trim($m[1] ?? ""), true); if ($p !== sodium_crypto_sign_publickey_from_secretkey($s)) { fwrite(STDERR, "Signing key does not match the public key shipped to users\n"); exit(1); } $f = getenv("RELEASE_ZIP"); $sig = sodium_crypto_sign_detached(file_get_contents($f), $s); file_put_contents($f . ".sig", base64_encode($sig));'
+          echo "Signed $(basename "$RELEASE_ZIP") -> $(basename "$RELEASE_ZIP").sig"
+          # Only the core package is signed with the update key. The example
+          # plugin is NOT: anything signed with this key passes the core
+          # updater's signature check. The marketplace signs the plugin with
+          # its own key when it imports it (marketplace:import-release-asset).
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stockflow-cpanel-${{ steps.version.outputs.version }}
+          path: |
+            ${{ runner.temp }}/release-assets/stockflow-cpanel-${{ steps.version.outputs.version }}.zip
+            ${{ runner.temp }}/release-assets/stockflow-cpanel-${{ steps.version.outputs.version }}.zip.sig
+            ${{ runner.temp }}/release-assets/hello-world-plugin.zip
+          retention-days: 30
+          if-no-files-found: ignore
+          overwrite: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
+          files: |
+            ${{ runner.temp }}/release-assets/stockflow-cpanel-${{ steps.version.outputs.version }}.zip
+            ${{ runner.temp }}/release-assets/stockflow-cpanel-${{ steps.version.outputs.version }}.zip.sig
+            ${{ runner.temp }}/release-assets/hello-world-plugin.zip
+            scripts/install.sh
+          name: Release ${{ steps.version.outputs.tag_name }}
+          body_path: docs/releases/${{ steps.version.outputs.version }}.md
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

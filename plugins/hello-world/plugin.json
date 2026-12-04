@@ -1,0 +1,14 @@
+{
+    "name": "Hello World Plugin",
+    "description": "A friendly example plugin: it greets you on the dashboard and shows how hooks, lifecycle files and runtime UI bundles fit together. Safe to delete at any time.",
+    "version": "1.3.2",
+    "author": "StockFlow Team",
+    "author_url": "https://stockflow.com",
+    "requires": "2.0.0",
+    "requires_php": "8.2",
+    "main_file": "Plugin.php",
+    "ui": {
+        "entry": "plugin.js",
+        "styles": ["plugin.css"]
+    }
+}

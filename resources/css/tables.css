@@ -1,0 +1,475 @@
+/* Operational grids fill the workspace. Embedded tables share the same
+ * scroller and expand to a native modal without remounting edited cells. */
+.page-header-action-toggle {
+    display: none;
+}
+.page-header-action-items {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+}
+.page-header-actions:not(:has(.page-header-action-items > *)) {
+    display: none;
+}
+.app-layout-table {
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+}
+.app-layout-table .app-main-column {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+}
+.app-layout-table .app-topbar {
+    flex-shrink: 0;
+    height: 48px;
+    padding-inline: 20px;
+}
+.table-legal-footer {
+    flex-shrink: 0;
+    min-width: 0;
+    padding: 4px 16px;
+    border-top: 1px solid hsl(var(--border-subtle));
+    background: hsl(var(--surface-raised));
+}
+.table-legal-footer a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+}
+.app-table-page {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    overflow: hidden;
+    background: hsl(var(--surface-raised));
+}
+.app-table-page > *,
+.table-frame > * {
+    flex-shrink: 0;
+}
+.app-table-page .page-header {
+    align-items: center;
+    gap: 8px 16px;
+    padding: 12px 20px;
+}
+.app-table-page .page-header > div:first-child {
+    flex-basis: auto;
+}
+.app-table-page .page-header h1 {
+    margin-top: 0;
+    font-size: 18px;
+}
+.app-table-page .page-header > div:first-child > p {
+    display: none;
+}
+.app-table-page > [class*='mt-'],
+.app-table-page .table-frame > [class*='mt-'] {
+    margin-top: 0;
+}
+.app-table-page .table-frame {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
+.table-panel {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+}
+/* Preserve intentionally hidden responsive alternatives (e.g. count history). */
+.table-panel.hidden {
+    display: none;
+}
+@media (min-width: 640px) {
+    .table-panel.sm\:block {
+        display: flex;
+    }
+}
+@media (min-width: 768px) {
+    .table-panel.md\:block {
+        display: flex;
+    }
+}
+.table-viewport {
+    min-width: 0;
+    min-height: 0;
+    max-height: min(65dvh, 40rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+}
+.table-empty-content {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.app-table-page .table-panel,
+.table-panel-expanded .table-viewport {
+    flex: 1 1 0;
+    min-height: 0;
+}
+.app-table-page .table-panel {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+}
+.app-table-page .table-viewport {
+    flex: 1 1 0;
+    max-height: none;
+}
+.table-viewport > table > thead > tr > th {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: hsl(var(--surface-canvas));
+    border-inline-end: 1px solid hsl(var(--border-subtle));
+    font-size: 11px;
+    font-weight: 500;
+    box-shadow: inset 0 -1px 0 hsl(var(--border-subtle));
+}
+/* Cells keep identifiers, dates, money, statuses and actions on one line, so
+ * a table wider than its panel scrolls inside the viewport instead of
+ * crushing columns until "ORD-20261123-0001" or "Nov 23, 2026" breaks apart.
+ * The default sits in the base layer: a cell or child that sets its own
+ * white-space utility (whitespace-normal, truncate, whitespace-pre-wrap)
+ * still wins. Free-text columns opt back in to wrapping with .cell-wrap. */
+@layer base {
+    /* Cells spanning several columns carry messages and empty states. */
+    .table-viewport :is(th, td):not([colspan]) {
+        white-space: nowrap;
+    }
+}
+@layer components {
+    /* Names and descriptions wrap between words, never into a sliver. */
+    .table-viewport :is(th, td).cell-wrap {
+        min-width: 10rem;
+        white-space: normal;
+    }
+    /* Prose inside a token cell still wraps: validation errors (the pages'
+     * shared "mt-1 text-xs text-status-danger" line), alerts, and help or
+     * hint lines marked .cell-note. A white-space utility on the element
+     * still wins. */
+    .table-viewport td :is(p.text-status-danger, [role="alert"], .field-error, .cell-note) {
+        white-space: normal;
+    }
+    /* Emails and other long single tokens: one line, an ellipsis, and the
+     * full value in a title attribute. */
+    .cell-truncate {
+        display: block;
+        max-width: 15rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    /* A secondary line under a primary value (the email under a customer
+     * name), or an email in a detail grid: it uses whatever width its box
+     * already has and never widens it, so the table or grid keeps fitting.
+     * Pair it with a title attribute holding the full value. */
+    .truncate-fluid {
+        display: block;
+        width: 0;
+        min-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+}
+/* Explicit column alignment wins over a shared text-start header class. */
+.table-viewport :is(th, td).text-end {
+    text-align: end;
+}
+.table-viewport :is(th, td).text-center {
+    text-align: center;
+}
+.table-viewport > table > thead > tr:first-child > th:last-child {
+    padding-inline-end: 48px;
+}
+.table-viewport > table > thead > tr > th,
+.app-table-page .table-viewport > table > tbody > tr > td:not([colspan]) {
+    padding-block: 7px;
+}
+.app-table-page .table-viewport > table > tbody > tr > td:not([colspan]) {
+    height: 40px;
+    padding-inline: 16px;
+    border-inline-end: 1px solid hsl(var(--border-subtle) / 0.55);
+    font-size: 13px;
+    line-height: 18px;
+}
+.table-viewport > table > thead > tr > th:last-child,
+.app-table-page .table-viewport > table > tbody > tr > td:last-child { border-inline-end: 0; }
+.app-table-page .table-viewport .record-secondary { font-size: 11px; line-height: 15px; }
+.table-view-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    flex-shrink: 0;
+    border: 1px solid hsl(var(--border-subtle));
+    border-radius: 4px;
+    background: hsl(var(--surface-raised));
+    color: hsl(var(--text-secondary));
+}
+.table-view-button:hover {
+    background: hsl(var(--surface-overlay));
+    color: hsl(var(--text-primary));
+}
+.table-expand-button {
+    position: absolute;
+    inset-block-start: 2px;
+    inset-inline-end: 2px;
+    z-index: 12;
+}
+.table-full-dialog {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: hsl(var(--surface-raised));
+    color: hsl(var(--text-primary));
+}
+.table-full-dialog::backdrop {
+    background: hsl(var(--surface-canvas));
+}
+.table-panel.table-panel-expanded {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+}
+.table-panel-expanded .table-viewport {
+    max-height: none;
+}
+.table-full-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+    gap: 16px;
+    min-height: 44px;
+    padding: 6px 12px;
+    border-bottom: 1px solid hsl(var(--border-subtle));
+}
+.table-full-heading h2 {
+    font-size: 14px;
+    font-weight: 600;
+}
+.table-pagination {
+    flex-shrink: 0;
+    min-width: 0;
+    max-width: 100%;
+}
+.table-panel-footer {
+    flex-shrink: 0;
+    min-width: 0;
+}
+.app-table-page .table-pagination,
+.table-panel-expanded .table-pagination {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    margin: 0;
+    padding: 7px 20px;
+    border-top: 1px solid hsl(var(--border-subtle));
+    background: hsl(var(--surface-raised));
+}
+.table-pagination nav {
+    flex-wrap: wrap;
+    justify-content: center;
+    max-width: 100%;
+}
+.table-toolbar {
+    position: relative;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 8px 20px;
+    border-bottom: 1px solid hsl(var(--border-subtle));
+    background: hsl(var(--surface-raised));
+}
+.table-filters > summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 32px;
+    padding: 4px 8px;
+    border: 1px solid hsl(var(--border-subtle));
+    border-radius: 6px;
+    list-style: none;
+    cursor: pointer;
+    color: hsl(var(--text-secondary));
+    font-size: 12px;
+    font-weight: 500;
+}
+.table-filters > summary::-webkit-details-marker {
+    display: none;
+}
+.table-filters[open] > summary {
+    color: hsl(var(--brand));
+    border-color: hsl(var(--brand));
+}
+.table-filters[open] .table-filters-chevron {
+    transform: rotate(180deg);
+}
+.table-filter-count {
+    min-width: 18px;
+    border-radius: 3px;
+    background: hsl(var(--brand-soft));
+    color: hsl(var(--brand));
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+.table-filters[open] > .table-filters-content {
+    position: absolute;
+    inset-block-start: 100%;
+    inset-inline-start: 12px;
+    z-index: 25;
+    width: min(48rem, calc(100% - 24px));
+    max-height: min(60dvh, 28rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+    background: hsl(var(--surface-raised));
+    border: 1px solid hsl(var(--border-strong));
+    border-radius: 6px;
+    box-shadow: var(--ds-shadow-lg);
+}
+.table-quick-search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: min(28rem, 65%);
+    min-width: 0;
+    height: 32px;
+    padding-inline-start: 10px;
+    border: 1px solid hsl(var(--border-subtle));
+    border-radius: 6px;
+    color: hsl(var(--text-tertiary));
+}
+.table-quick-search:focus-within {
+    outline: 2px solid hsl(var(--brand));
+    outline-offset: 1px;
+}
+.table-quick-search > input {
+    width: 100%;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: hsl(var(--text-primary));
+    font-size: 13px;
+    box-shadow: none;
+    outline: none;
+}
+.table-quick-search > button {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    padding-inline: 8px;
+    border-inline-start: 1px solid hsl(var(--border-subtle));
+    font-size: 12px;
+    white-space: nowrap;
+    color: hsl(var(--text-secondary));
+}
+@media (max-width: 767px) {
+    .app-table-page .page-header-actions {
+        position: relative;
+    }
+    .app-table-page .page-header-action-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 32px;
+        padding-inline: 10px;
+        border: 1px solid hsl(var(--border-subtle));
+        border-radius: 4px;
+        font-size: 12px;
+    }
+    .app-table-page .page-header-action-items {
+        display: none;
+        position: absolute;
+        inset-block-start: calc(100% + 8px);
+        inset-inline-end: 0;
+        z-index: 35;
+        width: min(20rem, calc(100vw - 24px));
+        max-width: none;
+        padding: 8px;
+        border: 1px solid hsl(var(--border-subtle));
+        border-radius: 6px;
+        background: hsl(var(--surface-raised));
+        box-shadow: var(--ds-shadow-lg);
+    }
+    .app-table-page .page-header-action-items.is-open {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .app-table-page .page-header {
+        padding: 8px 12px;
+    }
+    .table-toolbar {
+        gap: 8px;
+        padding-inline: 12px;
+    }
+    .app-table-page .table-pagination,
+    .table-panel-expanded .table-pagination,
+    .table-legal-footer {
+        padding-inline: 12px;
+    }
+    .table-viewport {
+        max-height: 65dvh;
+    }
+}
+@media print {
+    .table-expand-button,
+    .table-full-heading {
+        display: none;
+    }
+    .table-viewport > table > thead > tr > th {
+        position: static;
+    }
+    .app-layout-table,
+    .app-layout-table .app-main-column,
+    .app-table-page,
+    .app-table-page .table-frame,
+    .table-panel,
+    .table-viewport,
+    .table-full-dialog[open] {
+        display: block;
+        height: auto;
+        max-height: none;
+        overflow: visible;
+    }
+}

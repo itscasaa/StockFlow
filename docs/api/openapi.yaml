@@ -1,0 +1,3241 @@
+openapi: 3.0.3
+info:
+  title: StockFlow REST API
+  version: 1.0.0
+  description: |
+    StockFlow provides a RESTful API for managing inventory, products, orders,
+    suppliers, purchase orders, warehouses and related operations.
+
+    ## Authentication
+
+    All endpoints (except `POST /api/v1/login`) require a Bearer token.
+    Authentication is implemented with Laravel Sanctum (personal access tokens).
+
+    Obtain a token by calling `POST /api/v1/login` and then include it in the
+    `Authorization` header:
+
+    ```
+    Authorization: Bearer {your-token}
+    ```
+
+    ## Multi-Tenancy
+
+    Every resource is scoped to the authenticated user's organization via the
+    `organization_id` foreign key. Cross-organization access returns `404`.
+
+    ## Rate Limiting
+
+    - All `/api/v1/*` routes: `60` requests per minute, keyed by user id (or
+      IP for guests). Header: `throttle:api`.
+    - `POST /api/v1/login`: `5` requests per minute, keyed by IP. Header:
+      `throttle:5,1`.
+
+    Exceeded throttling returns `429 Too Many Requests`.
+
+    ## Pagination
+
+    List endpoints (those returning `AnonymousResourceCollection`) are
+    paginated and follow Laravel's standard JSON envelope:
+
+    ```json
+    {
+      "data": [ ... ],
+      "links": { "first": "...", "last": "...", "prev": null, "next": "..." },
+      "meta": { "current_page": 1, "last_page": 3, "per_page": 15, "total": 42 }
+    }
+    ```
+
+    Use `?per_page=` (max `100`) and `?page=` query params.
+
+    ## Permissions
+
+    Every route is guarded by the `api.permission:` middleware with one
+    permission per verb, named from the Permission enum (for example
+    `view_products` to read, `edit_products` to update). Categories need
+    `manage_categories`, locations `manage_locations` and stock adjustments
+    `manage_stock`, as on the web. A token created with abilities must also
+    include the permission. Lacking permission returns `403`.
+
+servers:
+  - url: '{baseUrl}/api/v1'
+    description: API v1
+    variables:
+      baseUrl:
+        default: http://localhost
+        description: Base application URL
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Authentication
+  - name: Products
+  - name: Product Options
+  - name: Product Variants
+  - name: Product Components
+  - name: Batch Tracking
+  - name: Serial Tracking
+  - name: Categories
+  - name: Locations
+  - name: Warehouses
+  - name: Orders
+  - name: Order Payments
+  - name: Shipments
+  - name: Stock Adjustments
+  - name: Stock Audits
+  - name: Suppliers
+  - name: Purchase Orders
+  - name: Work Orders
+  - name: Barcode Lookup
+  - name: Permission Sets
+  - name: Saved Reports
+  - name: Customers
+  - name: Returns
+  - name: Stock Transfers
+  - name: Webhooks
+  - name: Users
+  - name: Organization Members
+    description: Manage access in the organization the token was issued for. Both the user and the token must have manage_members.
+  - name: Organization Invitations
+    description: Manage pending invitations in the organization the token was issued for. Both the user and the token must have manage_members.
+  - name: Approvals
+
+paths:
+  /login:
+    post:
+      tags: [Authentication]
+      summary: Issue an API token
+      security: []
+      description: |
+        Validate credentials and return a Sanctum personal access token.
+        Rate-limited to 5 requests/minute per IP.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+                device_name: { type: string, maxLength: 255, description: "Optional label stored on the token (default: 'api-token')." }
+      responses:
+        '200':
+          description: Token issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  user:
+                    type: object
+                    properties:
+                      id: { type: integer }
+                      name: { type: string }
+                      email: { type: string, format: email }
+                      role: { type: string, nullable: true }
+                      organization_id: { type: integer, nullable: true }
+                  token: { type: string, description: "Plain-text Sanctum token. Store this; it cannot be retrieved later." }
+                  token_type: { type: string, example: Bearer }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /logout:
+    post:
+      tags: [Authentication]
+      summary: Revoke the current token
+      responses:
+        '200':
+          description: Logged out
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MessageResponse' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /user:
+    get:
+      tags: [Authentication]
+      summary: Get the authenticated user
+      responses:
+        '200':
+          description: Current user payload (includes organization and effective permissions).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer }
+                  name: { type: string }
+                  email: { type: string, format: email }
+                  role: { type: string, nullable: true }
+                  organization_id: { type: integer, nullable: true }
+                  organization:
+                    type: object
+                    nullable: true
+                    properties:
+                      id: { type: integer }
+                      name: { type: string }
+                  permissions:
+                    type: array
+                    items: { type: string }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /tokens:
+    post:
+      tags: [Authentication]
+      summary: Create a new personal access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 255 }
+                abilities:
+                  type: array
+                  description: "Optional list of token ability strings. Must be within what the calling token and the user's permissions allow; `*` only for an admin calling with an unrestricted token. Defaults to everything the caller may grant (['*'] for an unrestricted admin, otherwise an explicit list)."
+                  items: { type: string }
+      responses:
+        '201':
+          description: Token created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  token: { type: string }
+                  name: { type: string }
+                  abilities:
+                    type: array
+                    items: { type: string }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /tokens/{tokenId}:
+    delete:
+      tags: [Authentication]
+      summary: Revoke a specific token
+      parameters:
+        - { name: tokenId, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: Token revoked, content: { application/json: { schema: { $ref: '#/components/schemas/MessageResponse' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /products:
+    get:
+      tags: [Products]
+      summary: List products
+      parameters:
+        - { name: search, in: query, schema: { type: string }, description: "Search by name, SKU, or barcode." }
+        - { name: category_id, in: query, schema: { type: integer } }
+        - { name: location_id, in: query, schema: { type: integer } }
+        - { name: warehouse_id, in: query, schema: { type: integer } }
+        - { name: is_active, in: query, schema: { type: boolean } }
+        - { name: low_stock, in: query, schema: { type: boolean } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [id, created_at, updated_at, name, sku, price, stock, is_active] } }
+        - { name: sort_dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses:
+        '200':
+          description: Paginated product list
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginationEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/Product' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Products]
+      summary: Create a product
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProductInput' }
+      responses:
+        '201':
+          description: Product created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  data: { $ref: '#/components/schemas/Product' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /products/{product}:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Products]
+      summary: Show a product
+      responses:
+        '200':
+          description: Product
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Product' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Products]
+      summary: Update a product
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProductInput' }
+      responses:
+        '200':
+          description: Updated
+          content: { application/json: { schema: { type: object, properties: { message: { type: string }, data: { $ref: '#/components/schemas/Product' } } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Products]
+      summary: Delete a product
+      responses:
+        '200': { description: Deleted, content: { application/json: { schema: { $ref: '#/components/schemas/MessageResponse' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /products/{product}/images/{index}:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+      - { name: index, in: path, required: true, schema: { type: integer, minimum: 0 } }
+    get:
+      tags: [Products]
+      summary: Read a product image from its recorded storage disk
+      description: Requires view_products and the usual bearer token. Works with private external storage. Use image_urls from the product response; images remain raw storage paths.
+      responses:
+        '200':
+          description: Image streamed privately through StockFlow
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /products/{product}/options:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Product Options]
+      summary: List options for a product
+      responses:
+        '200':
+          description: Options
+          content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/ProductOption' } } } } } }
+    post:
+      tags: [Product Options]
+      summary: Create a product option (max 3 per product)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, values]
+              properties:
+                name: { type: string, maxLength: 255 }
+                values:
+                  type: array
+                  minItems: 1
+                  items: { type: string, maxLength: 255 }
+                position: { type: integer, minimum: 0 }
+      responses:
+        '201': { description: Created }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /products/{product}/options/reorder:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Product Options]
+      summary: Reorder a product's options
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order]
+              properties:
+                order:
+                  type: array
+                  description: "Array of option IDs in the desired order."
+                  items: { type: integer }
+      responses:
+        '200': { description: Reordered }
+
+  /products/{product}/options/{option}:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+      - { name: option, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Product Options]
+      summary: Show an option
+      responses:
+        '200': { description: Option }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Product Options]
+      summary: Update an option
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 255 }
+                values: { type: array, items: { type: string, maxLength: 255 } }
+                position: { type: integer, minimum: 0 }
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Product Options]
+      summary: Delete an option (fails if any variants reference it)
+      responses:
+        '200': { description: Deleted }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /products/{product}/variants:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Product Variants]
+      summary: List variants for a product
+      parameters:
+        - { name: is_active, in: query, schema: { type: boolean } }
+        - { name: low_stock, in: query, schema: { type: boolean } }
+      responses:
+        '200':
+          description: Variants
+          content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/ProductVariant' } } } } } }
+    post:
+      tags: [Product Variants]
+      summary: Create a variant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProductVariantInput' }
+      responses:
+        '201': { description: Created }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /products/{product}/variants/bulk:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Product Variants]
+      summary: Bulk-create variants from option combinations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [variants]
+              properties:
+                variants:
+                  type: array
+                  minItems: 1
+                  items: { $ref: '#/components/schemas/ProductVariantInput' }
+      responses:
+        '201': { description: Created }
+
+  /products/{product}/variants/{variant}:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+      - { name: variant, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Product Variants]
+      summary: Show a variant
+      responses:
+        '200': { description: Variant }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Product Variants]
+      summary: Update a variant
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ProductVariantInput' } } }
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Product Variants]
+      summary: Delete a variant
+      responses:
+        '200': { description: Deleted }
+
+  /products/{product}/variants/{variant}/adjust-stock:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+      - { name: variant, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Product Variants]
+      summary: Adjust stock for a variant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quantity, type]
+              properties:
+                quantity: { type: integer, description: "Signed delta (positive or negative)." }
+                type: { type: string, enum: [increase, decrease, recount, damage, return, received] }
+                reason: { type: string, maxLength: 255 }
+                notes: { type: string }
+      responses:
+        '200': { description: Adjusted }
+
+  /products/{product}/batches:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Batch Tracking]
+      summary: List batches for a product
+      parameters:
+        - $ref: '#/components/parameters/PerPage'
+      responses:
+        '200': { description: Batches }
+    post:
+      tags: [Batch Tracking]
+      summary: Create a batch (product must use batch tracking)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quantity]
+              properties:
+                batch_number: { type: string, maxLength: 255, description: "Auto-generated if omitted." }
+                quantity: { type: integer, minimum: 0 }
+                manufactured_date: { type: string, format: date }
+                expiry_date: { type: string, format: date }
+                notes: { type: string }
+      responses:
+        '201': { description: Created }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /products/{product}/batches/{batch}:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+      - { name: batch, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Batch Tracking]
+      summary: Show a batch
+      responses:
+        '200': { description: Batch }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /products/{product}/serials:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Serial Tracking]
+      summary: List serial numbers for a product
+      parameters:
+        - { name: status, in: query, schema: { type: string } }
+        - $ref: '#/components/parameters/PerPage'
+      responses:
+        '200': { description: Serials }
+    post:
+      tags: [Serial Tracking]
+      summary: Create a serial number (product must use serial tracking)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serial_number]
+              properties:
+                serial_number: { type: string, maxLength: 255 }
+                status: { type: string, description: "One of ProductSerial::VALID_STATUSES." }
+                notes: { type: string }
+      responses:
+        '201': { description: Created }
+
+  /products/{product}/serials/{serial}:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+      - { name: serial, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Serial Tracking]
+      summary: Show a serial number
+      responses:
+        '200': { description: Serial }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Serial Tracking]
+      summary: Update a serial number's status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string }
+                notes: { type: string }
+      responses:
+        '200': { description: Updated }
+
+  /products/{product}/components:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Product Components]
+      summary: List components for a kit/assembly product
+      description: >-
+        For a kit, `meta.kit` reports how many kits can be sold now
+        (`available`), why the kit cannot be sold (`problem`, null when it
+        can), and per component in BOM order: `product_id`, `name`, `sku`,
+        `free` (on hand less reservations, never below 0), `per_kit`,
+        `allows` (kits that component alone covers), `limiting` (it decides
+        `available`; ties all limit) and `needed_for_next` (more units needed
+        for one more kit). Unsellable kits have no components there.
+        Assemblies have no `meta`.
+      responses:
+        '200': { description: Components }
+        '422':
+          description: Product is not a kit or assembly
+    post:
+      tags: [Product Components]
+      summary: Add a component to a kit/assembly product
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [component_product_id, quantity]
+              properties:
+                component_product_id: { type: integer }
+                quantity: { type: number, minimum: 0.01, maximum: 999999.99 }
+                notes: { type: string, maxLength: 1000 }
+      responses:
+        '201': { description: Created }
+        '422':
+          description: Validation, circular reference, or invalid product type
+
+  /products/{product}/components/{component}:
+    parameters:
+      - { name: product, in: path, required: true, schema: { type: integer } }
+      - { name: component, in: path, required: true, schema: { type: integer } }
+    put:
+      tags: [Product Components]
+      summary: Update a component
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quantity]
+              properties:
+                quantity: { type: number, minimum: 0.01 }
+                notes: { type: string, maxLength: 1000 }
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Product Components]
+      summary: Remove a component
+      responses:
+        '200': { description: Removed }
+
+  /categories:
+    get:
+      tags: [Categories]
+      summary: List categories
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: is_active, in: query, schema: { type: boolean } }
+        - { name: root_only, in: query, schema: { type: boolean } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [created_at, updated_at, name] } }
+        - { name: sort_dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses:
+        '200': { description: Paginated categories }
+    post:
+      tags: [Categories]
+      summary: Create a category
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 255 }
+                slug: { type: string, maxLength: 255 }
+                description: { type: string }
+                parent_id: { type: integer }
+                is_active: { type: boolean }
+      responses:
+        '201': { description: Created }
+
+  /categories/{category}:
+    parameters:
+      - { name: category, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Categories]
+      summary: Show a category
+      responses:
+        '200': { description: Category }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Categories]
+      summary: Update a category
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Categories]
+      summary: Delete a category (fails if it has products)
+      responses:
+        '200': { description: Deleted }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /locations:
+    get:
+      tags: [Locations]
+      summary: List locations
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: is_active, in: query, schema: { type: boolean } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [created_at, updated_at, name] } }
+        - { name: sort_dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses: { '200': { description: Paginated locations } }
+    post:
+      tags: [Locations]
+      summary: Create a location
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 255 }
+                code: { type: string, maxLength: 255 }
+                description: { type: string }
+                aisle: { type: string, maxLength: 255 }
+                shelf: { type: string, maxLength: 255 }
+                bin: { type: string, maxLength: 255 }
+                is_active: { type: boolean }
+      responses: { '201': { description: Created } }
+
+  /locations/{location}:
+    parameters:
+      - { name: location, in: path, required: true, schema: { type: integer } }
+    get: { tags: [Locations], summary: Show a location, responses: { '200': { description: Location }, '404': { $ref: '#/components/responses/NotFound' } } }
+    put: { tags: [Locations], summary: Update a location, responses: { '200': { description: Updated } } }
+    delete: { tags: [Locations], summary: Delete a location (fails if it has products), responses: { '200': { description: Deleted }, '422': { $ref: '#/components/responses/ValidationError' } } }
+
+  /warehouses:
+    get:
+      tags: [Warehouses]
+      summary: List warehouses
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: is_active, in: query, schema: { type: boolean } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [created_at, updated_at, name, code, city, is_active, priority] } }
+        - { name: sort_dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses: { '200': { description: Paginated warehouses } }
+    post:
+      tags: [Warehouses]
+      summary: Create a warehouse
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WarehouseInput' }
+      responses: { '201': { description: Created } }
+
+  /warehouses/{warehouse}:
+    parameters:
+      - { name: warehouse, in: path, required: true, schema: { type: integer } }
+    get: { tags: [Warehouses], summary: Show a warehouse, responses: { '200': { description: Warehouse }, '404': { $ref: '#/components/responses/NotFound' } } }
+    put:
+      tags: [Warehouses]
+      summary: Update a warehouse
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/WarehouseInput' } } }
+      responses: { '200': { description: Updated } }
+    delete:
+      tags: [Warehouses]
+      summary: Delete a warehouse (default warehouse and warehouses with stock cannot be deleted)
+      responses:
+        '200': { description: Deleted }
+        '422': { description: Cannot delete (default or has products) }
+
+  /orders:
+    get:
+      tags: [Orders]
+      summary: List orders
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [pending, processing, shipped, delivered, cancelled] } }
+        - { name: payment_status, in: query, description: "Applied only with `view_payments`; ignored otherwise.", schema: { type: string, enum: [unpaid, partial, paid, overpaid, refunded] } }
+        - { name: source, in: query, schema: { type: string } }
+        - { name: warehouse_id, in: query, schema: { type: integer } }
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [id, created_at, updated_at, order_number, customer_name, total, status, order_date] } }
+        - { name: sort_dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses:
+        '200':
+          description: Paginated orders
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginationEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/Order' }
+    post:
+      tags: [Orders]
+      summary: Create an order (decrements product stock)
+      description: |
+        Creates an order with line items. The endpoint locks each referenced
+        product row and validates that available stock >= requested quantity;
+        on shortage it returns `422 insufficient_stock`. Stock is decremented
+        atomically inside a database transaction.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrderInput' }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object, properties: { message: { type: string }, data: { $ref: '#/components/schemas/Order' } } } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /orders/{order}:
+    parameters:
+      - { name: order, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Orders]
+      summary: Show an order
+      responses:
+        '200': { description: Order, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Order' } } } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Orders]
+      summary: Update an order's metadata or status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                customer_name: { type: string, maxLength: 255 }
+                customer_email: { type: string, format: email, maxLength: 255 }
+                customer_address: { type: string }
+                status: { type: string, enum: [pending, processing, shipped, delivered, cancelled] }
+                notes: { type: string }
+                metadata: { type: object, additionalProperties: true }
+                discount_type: { type: string, enum: [percent, fixed], nullable: true }
+                discount_value: { type: number, minimum: 0, nullable: true }
+      responses:
+        '200': { description: Updated }
+        '422': { description: "Invalid discount, or the new total would fall below what has already been paid (`total`)" }
+    delete:
+      tags: [Orders]
+      summary: Delete an order (restores product stock)
+      responses:
+        '200': { description: Deleted }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /stock-adjustments:
+    get:
+      tags: [Stock Adjustments]
+      summary: List stock adjustments
+      parameters:
+        - { name: product_id, in: query, schema: { type: integer } }
+        - { name: type, in: query, schema: { type: string, enum: [manual, count, damage, return, transfer] } }
+        - { name: date_from, in: query, schema: { type: string, format: date } }
+        - { name: date_to, in: query, schema: { type: string, format: date } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [id, created_at, updated_at, type, adjustment_quantity] } }
+        - { name: sort_dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses: { '200': { description: Paginated stock adjustments } }
+    post:
+      tags: [Stock Adjustments]
+      summary: Create a stock adjustment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [product_id, quantity, type]
+              properties:
+                product_id: { type: integer }
+                quantity: { type: integer, description: "Signed delta." }
+                type: { type: string, enum: [manual, count, damage, return, transfer] }
+                reason: { type: string, maxLength: 255 }
+                notes: { type: string }
+      responses:
+        '201': { description: Created }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /stock-adjustments/{stockAdjustment}:
+    parameters:
+      - { name: stockAdjustment, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Stock Adjustments]
+      summary: Show a stock adjustment
+      responses:
+        '200': { description: Stock adjustment }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /stock-audits:
+    get:
+      tags: [Stock Audits]
+      summary: List stock audits
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [draft, in_progress, completed, cancelled] } }
+        - { name: audit_type, in: query, schema: { type: string, enum: [full, cycle, spot] } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [created_at, updated_at, audit_number, status, started_at, completed_at] } }
+        - { name: sort_dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses: { '200': { description: Paginated stock audits } }
+    post:
+      tags: [Stock Audits]
+      summary: Create a draft stock audit
+      description: "Requires `create_stock_audits`. Items count individual variant SKUs when present. product_ids limits products; warehouse_id counts each bin in that warehouse; warehouse_location_id limits to one location; otherwise quantities are organization-wide."
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/StockAuditInput' } } }
+      responses:
+        '201': { description: Created }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /stock-audits/{stockAudit}:
+    parameters:
+      - { name: stockAudit, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Stock Audits]
+      description: "Includes the legacy full item collection by default. Set include_items=0 for metadata and whole-audit summary only, then page lines through /items. Create/start/complete responses also support include_items=0."
+      parameters:
+        - { name: include_items, in: query, schema: { type: boolean, default: true } }
+      summary: Show a stock audit
+      responses:
+        '200': { description: Stock audit }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /suppliers:
+    get:
+      tags: [Suppliers]
+      summary: List suppliers
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: is_active, in: query, schema: { type: boolean } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [id, created_at, updated_at, name, email, phone] } }
+        - { name: sort_dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses: { '200': { description: Paginated suppliers } }
+    post:
+      tags: [Suppliers]
+      summary: Create a supplier
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/SupplierInput' } } }
+      responses: { '201': { description: Created } }
+
+  /suppliers/{supplier}:
+    parameters:
+      - { name: supplier, in: path, required: true, schema: { type: integer } }
+    get: { tags: [Suppliers], summary: Show a supplier, responses: { '200': { description: Supplier }, '404': { $ref: '#/components/responses/NotFound' } } }
+    put:
+      tags: [Suppliers]
+      summary: Update a supplier
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/SupplierInput' } } }
+      responses: { '200': { description: Updated } }
+    delete:
+      tags: [Suppliers]
+      summary: Delete a supplier (fails if it has products)
+      responses:
+        '200': { description: Deleted }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /purchase-orders:
+    get:
+      tags: [Purchase Orders]
+      summary: List purchase orders
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [draft, sent, partial, received, cancelled] } }
+        - { name: supplier_id, in: query, schema: { type: integer } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [id, created_at, updated_at, order_date, po_number, status, total] } }
+        - { name: sort_dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses: { '200': { description: Paginated purchase orders } }
+    post:
+      tags: [Purchase Orders]
+      summary: Create a purchase order
+      description: "Purchase orders in a currency other than the organization's carry an exchange rate snapshot: `exchange_rate`, `exchange_rate_from`, `exchange_rate_to`, `exchange_rate_provider`, `exchange_rate_effective_date`, `exchange_rate_retrieved_at`, `exchange_rate_source` (provider, fallback, confirmed or manual), `exchange_rate_set_by`, `exchange_rate_locked_at` (set when the PO leaves draft through `send` or `mark-sent`; the rate never changes after), `converted_subtotal`, `converted_tax`, `converted_shipping`, `converted_total`, plus `organization_currency` and `organization_currency_total` on every PO. A foreign-currency PO with no rate available is still created, with a null `exchange_rate`. Line tax: each line returns `tax_rate` (null when its tax is an amount as sent), `tax` and `total` (subtotal + tax); the PO's `tax` is the line taxes plus any PO-level tax, and is included in `converted_tax` and `converted_total`. With items loaded the PO also returns `tax_breakdown`: taxable amount and tax per line rate (highest first), then one entry with a null rate for tax entered as an amount, each with `converted_taxable` and `converted_tax` in the organization currency."
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/PurchaseOrderInput' } } }
+      responses: { '201': { description: Created } }
+
+  /purchase-orders/{purchaseOrder}:
+    parameters:
+      - { name: purchaseOrder, in: path, required: true, schema: { type: integer } }
+    get: { tags: [Purchase Orders], summary: Show a purchase order, responses: { '200': { description: Purchase order }, '404': { $ref: '#/components/responses/NotFound' } } }
+    put:
+      tags: [Purchase Orders]
+      summary: Update a purchase order (only when editable)
+      responses: { '200': { description: Updated }, '422': { description: Cannot edit in current status } }
+    delete:
+      tags: [Purchase Orders]
+      summary: Delete a draft purchase order
+      responses: { '200': { description: Deleted }, '422': { description: Only draft POs can be deleted } }
+
+  /purchase-orders/{purchaseOrder}/receive:
+    parameters:
+      - { name: purchaseOrder, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Purchase Orders]
+      summary: Receive items against a PO (increments stock)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [id, quantity_to_receive]
+                    properties:
+                      id: { type: integer, description: "purchase_order_items.id" }
+                      quantity_to_receive: { type: integer, minimum: 0 }
+                      receiving_location_id:
+                        type: integer
+                        nullable: true
+                        minimum: 1
+                        description: "Optional destination bin for this receipt only. Omit or pass null to retain the existing destination. Planned receipts stay in their planned warehouse."
+      responses:
+        '200': { description: Items received }
+        '422': { description: "PO cannot receive items, or no items received" }
+
+  /purchase-orders/{purchaseOrder}/send:
+    parameters:
+      - { name: purchaseOrder, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Purchase Orders]
+      summary: Mark a PO as sent
+      responses:
+        '200': { description: Marked sent }
+        '422': { description: Cannot send in current status }
+        '429': { description: "Document email rate limit reached (`rate_limited`)" }
+
+  /purchase-orders/{purchaseOrder}/mark-sent:
+    parameters:
+      - { name: purchaseOrder, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Purchase Orders]
+      summary: Mark a draft PO as sent without emailing the supplier
+      description: "Requires `edit_purchase_orders`. For orders placed with the supplier some other way. Nothing is emailed. Same approval gate as `send`."
+      responses:
+        '200': { description: Marked sent }
+        '404': { description: Not found }
+        '422': { description: "Needs approval (`approval_required`), or not a draft or has no items (`cannot_send`)" }
+
+  /purchase-orders/{purchaseOrder}/cancel:
+    parameters:
+      - { name: purchaseOrder, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Purchase Orders]
+      summary: Cancel a PO
+      responses:
+        '200': { description: Cancelled }
+        '422': { description: Cannot cancel in current status }
+
+  /purchase-orders/{purchaseOrder}/submit-for-approval:
+    parameters:
+      - { name: purchaseOrder, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Purchase Orders]
+      summary: Submit a draft purchase order for approval
+      description: "Requires `edit_purchase_orders`. Only needed when the organization requires approval for this PO; approvers are notified."
+      responses:
+        '200': { description: Submitted }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Approval not required or not a draft" }
+
+  /approvals:
+    get:
+      tags: [Approvals]
+      summary: List the requests waiting for the current user's decision
+      responses: { '200': { description: Pending approval requests } }
+
+  /approvals/mine:
+    get:
+      tags: [Approvals]
+      summary: List the current user's own approval requests
+      responses: { '200': { description: The user's approval requests } }
+
+  /approvals/{type}/{id}/approve:
+    parameters:
+      - { name: type, in: path, required: true, schema: { type: string, enum: [purchase_order, stock_adjustment, stock_transfer] } }
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Approvals]
+      summary: Approve a pending request
+      description: "Requires the approve permission for the type: `approve_purchase_orders`, `approve_stock_adjustments` or `approve_stock_transfers`. You cannot approve your own request."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                notes: { type: string }
+      responses:
+        '200': { description: Approved }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Not pending" }
+
+  /approvals/{type}/{id}/reject:
+    parameters:
+      - { name: type, in: path, required: true, schema: { type: string, enum: [purchase_order, stock_adjustment, stock_transfer] } }
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Approvals]
+      summary: Reject a pending request (a reason is required)
+      description: "Requires the approve permission for the type."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [notes]
+              properties:
+                notes: { type: string }
+      responses:
+        '200': { description: Rejected }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /work-orders:
+    get:
+      tags: [Work Orders]
+      summary: List work orders
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [draft, pending, in_progress, completed, cancelled] } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [created_at, updated_at, work_order_number, status, quantity] } }
+        - { name: sort_dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses: { '200': { description: Paginated work orders } }
+    post:
+      tags: [Work Orders]
+      summary: Create a work order for an assembly product
+      description: |
+        Auto-populates the work order's items from the assembly product's
+        bill of materials. Requires `product.type === 'assembly'` and at
+        least one component. A virtual kit in the BOM is exploded into its
+        own components (each item records the kit in `kit_product_id`); a
+        kit can never be produced. An assembly or component stocked by
+        variant needs the variant named.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [product_id, quantity]
+              properties:
+                product_id: { type: integer }
+                product_variant_id: { type: integer, description: "Variant to produce. Required when the assembly is stocked by variant." }
+                quantity: { type: integer, minimum: 1, maximum: 999999 }
+                warehouse_id: { type: integer }
+                notes: { type: string, maxLength: 2000 }
+                component_variants:
+                  type: array
+                  description: "The variant to consume for each component stocked by variant."
+                  items:
+                    type: object
+                    required: [product_id, product_variant_id]
+                    properties:
+                      product_id: { type: integer }
+                      product_variant_id: { type: integer }
+      responses:
+        '201': { description: Created }
+        '422': { description: "Validation error, or `error`: `invalid_product_type`, `no_components`, `variant_required`, `invalid_variant`, `unsupported_kit`, `invalid_product`" }
+
+  /work-orders/{workOrder}:
+    parameters:
+      - { name: workOrder, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Work Orders]
+      summary: Show a work order
+      description: |
+        Includes the output `variant`, each item's `variant`, `kit` and
+        `allocations` (the serials and batch quantities it consumed, with
+        `serial` / `batch`), and `outputs` (what the work order produced:
+        `variant`, `serial` or `batch`, and `quantity`).
+      responses: { '200': { description: Work order }, '404': { $ref: '#/components/responses/NotFound' } }
+    delete:
+      tags: [Work Orders]
+      summary: Delete a draft or cancelled work order
+      description: "Requires `manage_stock`. Work orders that have started or completed cannot be deleted."
+      responses:
+        '200': { description: Deleted }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Not draft or cancelled (`invalid_status`)" }
+
+  /work-orders/{workOrder}/start:
+    parameters:
+      - { name: workOrder, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Work Orders]
+      summary: Start a work order (verifies component stock)
+      description: "Checks each component's stock (the variant's, when the line names one) and, for serial- or batch-tracked components, the available serials or batch quantity. Nothing is reserved; stock moves on completion."
+      responses:
+        '200': { description: Started }
+        '422': { description: "`invalid_status`, `insufficient_stock`, `variant_required`, `invalid_variant` or `unsupported_kit`" }
+
+  /work-orders/{workOrder}/complete:
+    parameters:
+      - { name: workOrder, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Work Orders]
+      summary: Complete a work order (consumes components, produces assembly)
+      description: |
+        Consumes components in proportion to `quantity_produced` (rounded up
+        per line) and receives the output, all or nothing. Serial- and
+        batch-tracked component lines left out of `allocations` are
+        allocated automatically: oldest serial first, batches earliest
+        expiry first. A serial-tracked output needs one `output.serial_numbers`
+        entry per unit produced; a batch-tracked output goes into
+        `output.batch_number` (an existing batch of the assembly is topped
+        up, a missing number is generated).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                quantity_produced: { type: integer, minimum: 1, description: "Defaults to the work order quantity." }
+                allocations:
+                  type: array
+                  items:
+                    type: object
+                    required: [work_order_item_id]
+                    properties:
+                      work_order_item_id: { type: integer }
+                      serial_ids: { type: array, items: { type: integer }, description: "Exactly the number of units the line consumes." }
+                      batches:
+                        type: array
+                        description: "Quantities totalling what the line consumes."
+                        items:
+                          type: object
+                          required: [product_batch_id, quantity]
+                          properties:
+                            product_batch_id: { type: integer }
+                            quantity: { type: integer, minimum: 1 }
+                output:
+                  type: object
+                  properties:
+                    serial_numbers: { type: array, items: { type: string, maxLength: 255 } }
+                    batch_number: { type: string, maxLength: 255 }
+                    expiry_date: { type: string, format: date }
+                    manufactured_date: { type: string, format: date }
+      responses:
+        '200': { description: Completed }
+        '422': { description: "Validation error, or `error`: `invalid_status`, `insufficient_stock`, `invalid_quantity`, `variant_required`, `invalid_variant`, `unsupported_kit`, `invalid_allocation`, `invalid_serial`, `serial_unavailable`, `serial_count_mismatch`, `invalid_batch`, `batch_quantity_mismatch`, `invalid_output`, `serial_taken` or `batch_expiry_mismatch`" }
+
+  /work-orders/{workOrder}/cancel:
+    parameters:
+      - { name: workOrder, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Work Orders]
+      summary: Cancel a draft, pending or in-progress work order
+      description: "Stock only moves on completion, so cancelling moves nothing. Completed work orders cannot be cancelled."
+      responses:
+        '200': { description: Cancelled }
+        '422': { description: Invalid status }
+
+  /orders/{order}/approve:
+    parameters:
+      - { name: order, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Orders]
+      summary: Approve an order that is pending approval
+      description: "Requires `approve_orders`."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                notes: { type: string, maxLength: 500 }
+      responses:
+        '200': { description: Approved, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Order' } } } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Already approved or rejected (`already_processed`)" }
+
+  /orders/{order}/reject:
+    parameters:
+      - { name: order, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Orders]
+      summary: Reject an order that is pending approval (cancels it and restores its stock)
+      description: "Requires `approve_orders`."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [notes]
+              properties:
+                notes: { type: string, maxLength: 500 }
+      responses:
+        '200': { description: Rejected, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Order' } } } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Validation error, or already approved or rejected (`already_processed`)" }
+
+  /orders/{order}/revert-shipment:
+    parameters:
+      - { name: order, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Orders]
+      summary: Correct an order marked shipped by mistake back to processing
+      description: "Requires `edit_orders` and an admin user. Allowed only when the order is shipped, none of its shipments has left the warehouse (pending or label created only) and it has no returns. Clears `shipped_at`; stock is untouched. Every other status change only moves forward."
+      responses:
+        '200': { description: Moved back to processing, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Order' } } } } } }
+        '403': { description: The user is not an admin }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Not shipped, a shipment has left, or the order has returns (`invalid_state_transition`)" }
+
+  /orders/{order}/invoice/email:
+    parameters:
+      - { name: order, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Orders]
+      summary: Email the order's invoice PDF to the customer
+      description: "Requires `edit_orders`. Assigns the invoice number on first use. Can be re-sent."
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DocumentEmailInput' }
+      responses:
+        '200': { description: Invoice emailed, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Order' } } } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "No customer email and no `to` (`missing_recipient`), or validation error" }
+        '429': { description: "Document email rate limit reached (`rate_limited`)" }
+
+  /orders/{order}/payments:
+    parameters:
+      - { name: order, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Order Payments]
+      summary: List an order's payments and refunds, voided ones included
+      description: "Requires `view_payments`."
+      responses:
+        '200': { description: Payments, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/OrderPayment' } } } } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Order Payments]
+      summary: Record a payment against an order
+      description: "Requires `record_payments`. Partial payments are fine. The order row is locked and what has been paid is re-summed inside the transaction. A payment above the balance due is rejected unless `allow_overpayment` is true (the order then becomes `overpaid`). Cancelled orders take no payments."
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/OrderPaymentInput' } } }
+      responses:
+        '201': { description: Recorded, content: { application/json: { schema: { $ref: '#/components/schemas/OrderPaymentResult' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Validation error: `amount` above the balance due without `allow_overpayment`, or `order` cancelled" }
+
+  /orders/{order}/shipments:
+    parameters:
+      - { name: order, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Shipments]
+      summary: List an order's shipments, newest first
+      description: "Requires `view_shipments`."
+      responses:
+        '200': { description: Shipments, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/Shipment' } } } } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Shipments]
+      summary: Create a shipment
+      description: "Requires `create_shipments`. `carrier` is `manual` (enter tracking yourself) or `easypost` (then `rates` and `buy-label`). Omit `items` to ship every unit not yet in a shipment. With `mark_shipped` a manual shipment is handed to the carrier in the same call, and the order moves to `processing` (partly shipped) or `shipped` (every unit shipped). Shipping never changes stock."
+      requestBody:
+        content: { application/json: { schema: { $ref: '#/components/schemas/ShipmentInput' } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object, properties: { message: { type: string }, data: { $ref: '#/components/schemas/Shipment' } } } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Validation error, or refused with `error: shipping_error` (more units than remain, cancelled or delivered order)" }
+
+  /shipments:
+    get:
+      tags: [Shipments]
+      summary: List shipments
+      description: "Requires `view_shipments`."
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, label_created, shipped, in_transit, delivered, exception, cancelled] } }
+        - { name: order_id, in: query, schema: { type: integer } }
+        - { name: carrier, in: query, schema: { type: string, enum: [manual, easypost] } }
+        - { name: per_page, in: query, schema: { type: integer, maximum: 100 } }
+      responses:
+        '200': { description: Paginated shipments, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/Shipment' } }, meta: { type: object, properties: { current_page: { type: integer }, per_page: { type: integer }, total: { type: integer }, last_page: { type: integer } } } } } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /shipments/{shipment}:
+    parameters:
+      - { name: shipment, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Shipments]
+      summary: Get a shipment
+      description: "Requires `view_shipments`."
+      responses:
+        '200': { description: Shipment, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Shipment' } } } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /shipments/{shipment}/ship:
+    parameters:
+      - { name: shipment, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Shipments]
+      summary: Mark a pending or labelled shipment shipped
+      description: "Requires `create_shipments`. Idempotent for a shipment that has already left."
+      responses:
+        '200': { description: Shipped, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Shipment' } } } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Refused with `error: shipping_error` (the shipment was cancelled)" }
+
+  /shipments/{shipment}/rates:
+    parameters:
+      - { name: shipment, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Shipments]
+      summary: Quote carrier rates for a pending carrier shipment
+      description: "Requires `create_shipments`. The shipment must use a carrier that sells labels (`easypost`) and be `pending`, with a complete ship-to and ship-from address and a parcel weight. Rates come back cheapest first and are remembered on the shipment; `buy-label` only accepts one of them. Quoting again replaces them."
+      responses:
+        '200': { description: Rates, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/ShippingRate' } } } } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Refused with `error: shipping_error` and a readable `message`: manual shipment, not pending, incomplete address or weight, or a carrier error (for example an address EasyPost cannot verify, or a rejected API key)" }
+
+  /shipments/{shipment}/buy-label:
+    parameters:
+      - { name: shipment, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Shipments]
+      summary: Buy the label for a quoted rate
+      description: "Requires `create_shipments`. The shipment becomes `label_created` with its tracking number, tracking link and cost. The purchase is saved before the label file is downloaded, so a paid label is never lost; download it from the order page."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rate_id]
+              properties:
+                rate_id: { type: string, maxLength: 100, description: "An `id` from the last `rates` response." }
+      responses:
+        '200': { description: Label bought, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Shipment' } } } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Validation error (`rate_id`), or refused with `error: shipping_error`: the rate was not quoted, the shipment already has a label, or the carrier refused the purchase" }
+
+  /shipments/{shipment}/void-label:
+    parameters:
+      - { name: shipment, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Shipments]
+      summary: Void the label and cancel the shipment
+      description: "Requires `create_shipments`. For a `label_created` carrier shipment, asks the carrier to refund the label first; if the refund is refused nothing changes. A `pending` shipment is simply cancelled. The shipment becomes `cancelled` and its units can ship again. Refused once the shipment has left."
+      responses:
+        '200': { description: Cancelled, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Shipment' } } } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Refused with `error: shipping_error`: the shipment has already left, or the carrier refused the refund" }
+
+  /orders/{order}/refunds:
+    parameters:
+      - { name: order, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Order Payments]
+      summary: Record a refund given back to the customer
+      description: "Requires `record_payments`. A refund cannot exceed what is currently paid. Refunds are allowed on cancelled orders."
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/OrderPaymentInput' } } }
+      responses:
+        '201': { description: Recorded, content: { application/json: { schema: { $ref: '#/components/schemas/OrderPaymentResult' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Validation error: `amount` above what was paid" }
+
+  /orders/{order}/payments/{payment}/void:
+    parameters:
+      - { name: order, in: path, required: true, schema: { type: integer } }
+      - { name: payment, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Order Payments]
+      summary: Void a payment or refund
+      description: "Requires `record_payments`. The row is kept, marked voided, and stops counting toward what was paid. A payment cannot be voided while refunds against it still stand. Voiding a refund that would leave the order paid more than its total needs `allow_overpayment`."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, maxLength: 255 }
+                allow_overpayment: { type: boolean, description: "Void a refund even if the order ends up overpaid. Default false." }
+      responses:
+        '200': { description: Voided, content: { application/json: { schema: { $ref: '#/components/schemas/OrderPaymentResult' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Validation error: already voided, refunds would exceed what was paid, or voiding a refund would overpay the order without `allow_overpayment` (`payment`)" }
+
+  /customers:
+    get:
+      tags: [Customers]
+      summary: List customers
+      description: "Requires `view_customers`."
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: is_active, in: query, schema: { type: boolean } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [created_at, updated_at, name, code, email] } }
+        - { name: sort_dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses: { '200': { description: Paginated customers (with orders_count) } }
+    post:
+      tags: [Customers]
+      summary: Create a customer
+      description: "Requires `create_customers`."
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CustomerInput' } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object, properties: { message: { type: string }, data: { $ref: '#/components/schemas/Customer' } } } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /customers/{customer}:
+    parameters:
+      - { name: customer, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Customers]
+      summary: Show a customer
+      description: "Requires `view_customers`."
+      responses:
+        '200': { description: Customer, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Customer' } } } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Customers]
+      summary: Update a customer
+      description: "Requires `edit_customers`. All fields optional."
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CustomerInput' } } }
+      responses:
+        '200': { description: Updated }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Customers]
+      summary: Delete a customer (soft delete)
+      description: "Requires `delete_customers`."
+      responses:
+        '200': { description: Deleted }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Customer has orders (`has_orders`)" }
+
+  /customers/{customer}/orders:
+    parameters:
+      - { name: customer, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Customers]
+      summary: List a customer's orders
+      description: "Requires both `view_customers` and `view_orders`."
+      parameters:
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses:
+        '200': { description: Paginated orders }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /returns:
+    get:
+      tags: [Returns]
+      summary: List returns (RMAs)
+      description: "Requires `manage_returns`."
+      parameters:
+        - { name: search, in: query, schema: { type: string }, description: "Return number, order number or customer name" }
+        - { name: status, in: query, schema: { type: string, enum: [pending, approved, received, completed, rejected] } }
+        - { name: type, in: query, schema: { type: string, enum: [return, exchange] } }
+        - { name: order_id, in: query, schema: { type: integer } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses: { '200': { description: Paginated returns } }
+    post:
+      tags: [Returns]
+      summary: Create a return against an order
+      description: "Requires `manage_returns`. The product of each line is taken from the order line. A line may not exceed the ordered quantity minus what earlier non-rejected returns claimed."
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReturnOrderInput' } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/ReturnOrder' } } } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /returns/{returnOrder}:
+    parameters:
+      - { name: returnOrder, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Returns]
+      summary: Show a return
+      responses:
+        '200': { description: Return, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/ReturnOrder' } } } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /returns/{returnOrder}/approve:
+    parameters:
+      - { name: returnOrder, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Returns]
+      summary: Approve a pending return
+      responses:
+        '200': { description: Approved }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Not pending (`invalid_status`)" }
+
+  /returns/{returnOrder}/receive:
+    parameters:
+      - { name: returnOrder, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Returns]
+      summary: Receive an approved return (restocks lines marked for restock)
+      responses:
+        '200': { description: Received }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Not approved (`invalid_status`)" }
+
+  /returns/{returnOrder}/complete:
+    parameters:
+      - { name: returnOrder, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Returns]
+      summary: Complete a received return
+      responses:
+        '200': { description: Completed }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Not received (`invalid_status`)" }
+
+  /returns/{returnOrder}/reject:
+    parameters:
+      - { name: returnOrder, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Returns]
+      summary: Reject a pending return
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                notes: { type: string, maxLength: 2000, description: Rejection reason }
+      responses:
+        '200': { description: Rejected }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Not pending (`invalid_status`)" }
+
+  /stock-balances:
+    get:
+      tags: [Products]
+      summary: Stock by warehouse, location and SKU
+      description: "Requires view_products. Product and variant bins are separate; warehouse assignments restrict results. Available is capped by the SKU's total availability, so it must not be summed across bins with unlocated holds."
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: warehouse_id, in: query, schema: { type: integer } }
+        - { name: location_id, in: query, schema: { type: integer } }
+        - { name: out_of_stock, in: query, schema: { type: boolean } }
+        - { name: include_zero, in: query, schema: { type: boolean } }
+        - { name: sort_by, in: query, schema: { type: string, enum: [sku, product_name, variant_title, warehouse_name, location_name, on_hand, reserved, available, in_transit] } }
+        - { name: sort_dir, in: query, schema: { type: string, enum: [asc, desc] } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses:
+        '200': { description: "Paginated SKU/location balances: data includes product_id, product_variant_id, sku, product_name, variant_title, warehouse_id/name, location_id/name, on_hand, reserved, available, in_transit and min_stock; current_page, per_page, total and links provide pagination." }
+        '403': { description: Warehouse access or permission denied }
+
+  /stock-transfers:
+    get:
+      tags: [Stock Transfers]
+      summary: List stock transfers
+      description: "Requires `transfer_stock`."
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [pending, in_transit, completed, cancelled] } }
+        - { name: warehouse_id, in: query, schema: { type: integer } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses: { '200': { description: Paginated transfers } }
+    post:
+      tags: [Stock Transfers]
+      summary: Create a pending stock transfer
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/StockTransferInput' } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/StockTransfer' } } } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /stock-transfers/{stockTransfer}:
+    parameters:
+      - { name: stockTransfer, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Stock Transfers]
+      summary: Show a stock transfer
+      responses:
+        '200': { description: Transfer, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/StockTransfer' } } } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /stock-transfers/{stockTransfer}/prepare:
+    parameters:
+      - { name: stockTransfer, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Stock Transfers]
+      summary: Reserve source-bin stock for a transfer
+      description: "Requires transfer_stock and source warehouse access. Pending or prepared transfers only; approval must be granted first. Does not change on-hand totals."
+      responses:
+        '200': { description: Transfer prepared }
+        '422': { description: Invalid state or insufficient available stock }
+
+  /stock-transfers/{stockTransfer}/ship:
+    parameters:
+      - { name: stockTransfer, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Stock Transfers]
+      summary: Mark a pending transfer as in transit
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                shipping_method: { type: string, maxLength: 255 }
+                tracking_number: { type: string, maxLength: 255 }
+                estimated_arrival: { type: string, format: date }
+      responses:
+        '200': { description: In transit }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Not pending (`invalid_status`)" }
+
+  /stock-transfers/{stockTransfer}/complete:
+    parameters:
+      - { name: stockTransfer, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Stock Transfers]
+      summary: Complete a transfer, moving each line from the source bin to the destination bin
+      description: "Total stock is unchanged; the per-location breakdown moves. A short source bin fails the whole transfer."
+      responses:
+        '200': { description: Completed }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Not pending or in transit (`invalid_status`), or not enough stock at the source (`insufficient_stock`)" }
+
+  /stock-transfers/{stockTransfer}/cancel:
+    parameters:
+      - { name: stockTransfer, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Stock Transfers]
+      summary: Cancel a pending or in-transit transfer
+      responses:
+        '200': { description: Cancelled }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Already completed or cancelled (`invalid_status`)" }
+
+  /stock-audits/{stockAudit}/items:
+    parameters:
+      - { name: stockAudit, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Stock Audits]
+      summary: Page audit lines without loading the whole audit catalogue
+      description: "Requires `view_stock_audits` or `manage_stock_audits`, with warehouse access. Returns standard paginator fields including data, total, current_page and last_page, plus whole-audit summary totals. Product and variant payloads contain count labels only."
+      parameters:
+        - { name: per_page, in: query, schema: { type: integer, enum: [25, 50, 100], default: 25 } }
+        - $ref: '#/components/parameters/Page'
+        - { name: search, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: item_status, in: query, schema: { type: string, enum: [all, pending, counted, variance, review], default: all } }
+      responses:
+        '200': { description: "Paginated audit lines and unfiltered summary" }
+        '403': { description: "Permission or warehouse access denied" }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /stock-audits/{stockAudit}/items/{item}:
+    parameters:
+      - { name: stockAudit, in: path, required: true, schema: { type: integer } }
+      - { name: item, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Stock Audits]
+      summary: Read one audit line by ID, including an off-page draft
+      description: "Requires audit view or management permission and warehouse access. The item must belong to this audit. Returns data and whole-audit summary."
+      responses:
+        '200': { description: "Current line evidence and count revision" }
+        '403': { description: "Permission or warehouse access denied" }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /stock-audits/{stockAudit}/lookup:
+    parameters:
+      - { name: stockAudit, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Stock Audits]
+      summary: Match a scanned code against the entire audit
+      description: "Matches product/variant SKU or barcode, this installation's product QR links, and locations present in the audit. Returns at most two matching lines. Ambiguous matches never choose a line automatically. The page field locates an unambiguous line in the unfiltered audit at the requested page size."
+      parameters:
+        - { name: code, in: query, required: true, schema: { type: string, maxLength: 2048 } }
+        - { name: location_id, in: query, schema: { type: integer } }
+        - { name: per_page, in: query, schema: { type: integer, enum: [25, 50, 100], default: 25 } }
+      responses:
+        '200': { description: "found, ambiguous, data (up to two lines), page; location for a matching location QR" }
+        '403': { description: "Permission or warehouse access denied" }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /stock-audits/{stockAudit}/start:
+    parameters:
+      - { name: stockAudit, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Stock Audits]
+      summary: Start a draft audit (snapshots system quantities)
+      description: "Requires `manage_stock_audits`."
+      responses:
+        '200': { description: Started }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Not a draft (`invalid_status`) or no items (`no_items`)" }
+
+  /stock-audits/{stockAudit}/items/{item}/count:
+    parameters:
+      - { name: stockAudit, in: path, required: true, schema: { type: integer } }
+      - { name: item, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Stock Audits]
+      summary: Record the physical count for an audit item
+      description: "Requires `manage_stock_audits`. Send the item's `count_revision` as `expected_revision` to refuse overwriting a count changed by another request. Omit it for the existing unconditional write behavior."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [counted_quantity]
+              properties:
+                counted_quantity: { type: integer, minimum: 0 }
+                notes: { type: string, maxLength: 500 }
+                expected_revision: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        '200': { description: Count recorded }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: "Count evidence changed (`stale_count`); fetch the audit and review before retrying with the current revision" }
+        '422': { description: "Audit not in progress (`invalid_status`) or item belongs to another audit (`item_mismatch`)" }
+
+  /stock-audits/{stockAudit}/items/{item}/review:
+    parameters:
+      - { name: stockAudit, in: path, required: true, schema: { type: integer } }
+      - { name: item, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Stock Audits]
+      summary: Approve a saved count or request a fresh recount
+      description: "Requires both `view_stock_audits` and `approve_stock_adjustments`, including both abilities on scoped tokens. The audit must require variance approval and be in progress. Approval never books stock. Recount requests retain evidence and invalidate older drafts. Administrator self-approval follows the organization setting."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision, expected_revision]
+              properties:
+                decision: { type: string, enum: [approved, recount_requested] }
+                expected_revision: { type: string, pattern: '^[a-f0-9]{64}$' }
+                notes: { type: string, nullable: true, maxLength: 500, description: "Required for recounts, with at least 3 characters" }
+      responses:
+        '200': { description: "Decision saved; data contains the latest audit item and review status" }
+        '403': { description: "Reviewer or token lacks a required permission, or warehouse access is denied" }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: "Count changed (`stale_count`) or already reviewed (`review_already_decided`)" }
+        '422': { description: "Invalid review state, self-approval disallowed, or invalid notes" }
+
+  /stock-audits/{stockAudit}/complete:
+    parameters:
+      - { name: stockAudit, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Stock Audits]
+      summary: Complete an audit, booking a recount adjustment per discrepancy
+      description: "Requires `manage_stock_audits`. The response includes `adjustments_created`. Audits with `require_variance_approval` cannot complete with unreviewed variances or outstanding recount requests, including when uncounted lines are allowed."
+      responses:
+        '200': { description: Completed }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { description: "Not in progress (`invalid_status`), uncounted lines not confirmed (`uncounted_items`), or outstanding reviews (`unreviewed_variances`)" }
+
+  /webhooks:
+    get:
+      tags: [Webhooks]
+      summary: List webhooks
+      description: "Requires `manage_organization`. The signing secret is never included."
+      parameters:
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses: { '200': { description: Paginated webhooks } }
+    post:
+      tags: [Webhooks]
+      summary: Create a webhook
+      description: "The response carries the plaintext signing `secret`. It is shown only here and on regenerate-secret."
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/WebhookInput' } } }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Webhook' }
+                  secret: { type: string, description: "HMAC-SHA256 signing secret, shown once" }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /webhooks/{webhook}:
+    parameters:
+      - { name: webhook, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Webhooks]
+      summary: Show a webhook
+      responses:
+        '200': { description: Webhook, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/Webhook' } } } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Webhooks]
+      summary: Update a webhook
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/WebhookInput' } } }
+      responses:
+        '200': { description: Updated }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Webhooks]
+      summary: Delete a webhook
+      responses:
+        '200': { description: Deleted }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /webhooks/{webhook}/regenerate-secret:
+    parameters:
+      - { name: webhook, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Webhooks]
+      summary: Rotate the signing secret
+      description: "The response carries the new plaintext `secret`, shown once."
+      responses:
+        '200': { description: Rotated }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /webhooks/{webhook}/deliveries:
+    parameters:
+      - { name: webhook, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Webhooks]
+      summary: List a webhook's deliveries, newest first
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, success, failed] } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses:
+        '200': { description: Paginated deliveries }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /users:
+    get:
+      tags: [Users]
+      summary: List users in the organization
+      description: "Requires `view_users`."
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: role, in: query, schema: { type: string, enum: [admin, manager, member] } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses: { '200': { description: Paginated users } }
+    post:
+      tags: [Users]
+      summary: Create a user
+      description: "Requires `create_users`. A non-admin may only assign the `member` base role and custom roles whose permissions they already hold (403 otherwise)."
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UserInput' } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/User' } } } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /users/{user}:
+    parameters:
+      - { name: user, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Users]
+      summary: Show a user
+      responses:
+        '200': { description: User, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/User' } } } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Users]
+      summary: Update a user
+      description: "Requires `edit_users`. Same role-assignment guards as create; demoting the last administrator is a 422 on `role`. `password` is optional."
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UserInput' } } }
+      responses:
+        '200': { description: Updated }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /organization/members:
+    get:
+      tags: [Organization Members]
+      summary: List home and added members with their access in this organization
+      parameters:
+        - { name: search, in: query, description: Search by name or email, schema: { type: string, maxLength: 255 } }
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses:
+        '200':
+          description: Paginated members
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginationEnvelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/OrganizationMember' } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Organization Members]
+      summary: Add a user who belongs to another organization where the caller manages members
+      description: Assigning admin or manager requires an administrator with a full-access token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/OrganizationAccessInput'
+                - type: object
+                  required: [user_id, role]
+                  properties:
+                    user_id: { type: integer }
+                    role: { type: string, enum: [admin, manager, member] }
+      responses:
+        '201':
+          description: Membership created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      user_id: { type: integer }
+                      organization_id: { type: integer }
+                      role: { type: string, enum: [admin, manager, member] }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /organization/members/{user}:
+    parameters:
+      - { name: user, in: path, required: true, schema: { type: integer } }
+    patch:
+      tags: [Organization Members]
+      summary: Update a member's access in this organization
+      description: Send the complete role_ids list. Omit role to keep the base role. Only added members can change base role here.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/OrganizationAccessInput'
+                - type: object
+                  required: [role_ids]
+                  properties:
+                    role: { type: string, nullable: true, enum: [admin, manager, member, null] }
+      responses:
+        '200': { description: Member access updated, content: { application/json: { schema: { $ref: '#/components/schemas/MessageResponse' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Organization Members]
+      summary: Withdraw an added member and revoke their tokens for this organization
+      responses:
+        '200': { description: Member withdrawn, content: { application/json: { schema: { $ref: '#/components/schemas/MessageResponse' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /organization/invitations:
+    get:
+      tags: [Organization Invitations]
+      summary: List pending invitations in this organization, newest first
+      parameters:
+        - $ref: '#/components/parameters/PerPage'
+        - $ref: '#/components/parameters/Page'
+      responses:
+        '200':
+          description: Paginated pending invitations
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginationEnvelope'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/OrganizationInvitation' } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Organization Invitations]
+      summary: Invite someone by email
+      description: New addresses and existing accounts outside this organization receive the same acknowledgment. Inviting a current member is a validation error.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/OrganizationAccessInput'
+                - type: object
+                  required: [email, role]
+                  properties:
+                    email: { type: string, format: email, maxLength: 255 }
+                    name: { type: string, nullable: true, maxLength: 255 }
+                    role: { type: string, enum: [admin, manager, member] }
+      responses:
+        '201': { description: Invitation sent, content: { application/json: { schema: { $ref: '#/components/schemas/MessageResponse' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /organization/invitations/{invitation}:
+    parameters:
+      - { name: invitation, in: path, required: true, schema: { type: integer } }
+    delete:
+      tags: [Organization Invitations]
+      summary: Revoke a pending invitation
+      responses:
+        '200': { description: Invitation revoked, content: { application/json: { schema: { $ref: '#/components/schemas/MessageResponse' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /barcode/{code}:
+    parameters:
+      - { name: code, in: path, required: true, schema: { type: string }, description: "Barcode value or SKU." }
+    get:
+      tags: [Barcode Lookup]
+      summary: Look up a product by barcode or SKU
+      responses:
+        '200':
+          description: Product found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  found: { type: boolean }
+                  product: { $ref: '#/components/schemas/Product' }
+        '404':
+          description: No product found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  found: { type: boolean, example: false }
+                  product: { type: 'null' }
+                  message: { type: string }
+
+  /permission-sets:
+    get:
+      tags: [Permission Sets]
+      summary: List permission sets
+      parameters:
+        - { name: category, in: query, schema: { type: string, enum: [inventory, orders, purchasing, admin, reports] } }
+        - { name: templates_only, in: query, schema: { type: boolean } }
+      responses: { '200': { description: Permission sets } }
+    post:
+      tags: [Permission Sets]
+      summary: Create a permission set
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, permissions]
+              properties:
+                name: { type: string, maxLength: 255 }
+                description: { type: string }
+                category: { type: string, maxLength: 50 }
+                icon: { type: string, maxLength: 50 }
+                permissions:
+                  type: array
+                  minItems: 1
+                  items: { type: string }
+      responses: { '201': { description: Created } }
+
+  /permission-sets/categories:
+    get:
+      tags: [Permission Sets]
+      summary: List available permission-set categories
+      responses: { '200': { description: Category list } }
+
+  /permission-sets/{permissionSet}:
+    parameters:
+      - { name: permissionSet, in: path, required: true, schema: { type: integer } }
+    get: { tags: [Permission Sets], summary: Show a permission set, responses: { '200': { description: Permission set }, '404': { $ref: '#/components/responses/NotFound' } } }
+    put:
+      tags: [Permission Sets]
+      summary: Update a permission set (templates and other-org sets are read-only)
+      responses:
+        '200': { description: Updated }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    delete:
+      tags: [Permission Sets]
+      summary: Delete a permission set (fails if assigned to roles)
+      responses:
+        '200': { description: Deleted }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /reports:
+    get:
+      tags: [Saved Reports]
+      summary: List accessible saved reports (own + shared)
+      parameters:
+        - $ref: '#/components/parameters/PerPage'
+      responses: { '200': { description: Reports } }
+    post:
+      tags: [Saved Reports]
+      summary: Create a saved report
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, data_source, columns]
+              properties:
+                name: { type: string, maxLength: 255 }
+                description: { type: string, maxLength: 1000 }
+                data_source: { type: string, maxLength: 50 }
+                columns:
+                  type: array
+                  minItems: 1
+                  items: { type: string, maxLength: 100 }
+                filters:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      field: { type: string }
+                      operator: { type: string }
+                      value: { type: string }
+                sort:
+                  type: object
+                  properties:
+                    field: { type: string }
+                    direction: { type: string, enum: [asc, desc] }
+                chart_type: { type: string, enum: [bar, line, pie] }
+                chart_field: { type: string, maxLength: 100 }
+                is_shared: { type: boolean }
+      responses:
+        '201': { description: Created }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /reports/{report}:
+    parameters:
+      - { name: report, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Saved Reports]
+      summary: Execute and display a saved report
+      responses:
+        '200': { description: "Report results (rows, total, column labels)" }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { description: Failed to execute report query }
+    put:
+      tags: [Saved Reports]
+      summary: Update a saved report (owner only)
+      responses:
+        '200': { description: Updated }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Saved Reports]
+      summary: Delete a saved report (owner only)
+      responses:
+        '200': { description: Deleted }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /reports/{report}/export:
+    parameters:
+      - { name: report, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [Saved Reports]
+      summary: Export a saved report as CSV
+      responses:
+        '200':
+          description: CSV stream
+          content:
+            text/csv:
+              schema: { type: string, format: binary }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { description: Failed to execute report query }
+
+  /variant-replenishment:
+    get:
+      tags: [Products]
+      summary: List variant replenishment rules and warehouse forecasts
+      description: Requires view_products. Restricted users see assigned warehouses only. Paginates 20 rules; quantities are warehouse on-hand plus outstanding draft/sent/partial inbound units.
+      parameters:
+        - { name: search, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200': { description: "Laravel length-aware paginator with data, current_page, last_page, total, prev_page_url and next_page_url. Each rule includes forecast on_hand, incoming, position and suggested_quantity." }
+        '403': { description: "Permission or token ability denied" }
+    post:
+      tags: [Products]
+      summary: Save or restore a variant and warehouse replenishment rule
+      description: Requires view_products and edit_products. Enabling auto_reorder additionally requires create_purchase_orders in both role and token. One rule per variant/warehouse; automatic ordering is opt-in and creates drafts only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/VariantReplenishmentInput' }
+      responses:
+        '201': { description: "Saved rule under data" }
+        '403': { description: "Permission, token ability or warehouse access denied" }
+        '404': { description: "Variant, supplier, warehouse or location not available in the active organization" }
+        '422': { description: "Invalid settings or supplier currency changed" }
+  /variant-replenishment/options:
+    get:
+      tags: [Products]
+      summary: Search replenishment form options
+      description: Requires view_products and edit_products. Returns at most 20 active variants, 20 suppliers, 25 locations and the accessible warehouse list. Locations require warehouse_id.
+      parameters:
+        - { name: variant_search, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: supplier_search, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: location_search, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: warehouse_id, in: query, schema: { type: integer } }
+      responses:
+        '200': { description: "Object containing variants, suppliers, locations and warehouses arrays" }
+        '403': { description: "Permission, token ability or warehouse access denied" }
+  /variant-replenishment/{policy}:
+    parameters:
+      - { name: policy, in: path, required: true, schema: { type: integer } }
+    put:
+      tags: [Products]
+      summary: Update a replenishment rule
+      description: Same permissions and body as creation. Variant and warehouse identity cannot be changed. Saving records the responsible user for future automatic runs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/VariantReplenishmentInput' }
+      responses:
+        '200': { description: "Saved rule under data" }
+        '403': { description: "Permission, token ability or warehouse access denied" }
+        '404': { description: "Rule or referenced resource not available" }
+        '422': { description: "Invalid settings or supplier currency changed" }
+    delete:
+      tags: [Products]
+      summary: Disable and soft-delete a replenishment rule
+      description: Requires view_products and edit_products. Existing purchase orders and their receiving destinations are preserved.
+      responses:
+        '200': { description: "Object with deleted true" }
+        '403': { description: "Permission, token ability or warehouse access denied" }
+        '404': { description: "Rule not found in the active organization" }
+  /variant-replenishment/{policy}/draft:
+    parameters:
+      - { name: policy, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Products]
+      summary: Create a draft PO for current variant and warehouse demand
+      description: Requires view_products and create_purchase_orders plus warehouse access. Rechecks demand under locks; counts existing inbound, uses explicit supplier currency and cost, and records the receiving location. Does not send, approve or receive the order.
+      responses:
+        '200': { description: "Object with created boolean and data containing PO id, po_number, status, currency and total, or null when no replenishment is due" }
+        '403': { description: "Permission, token ability or warehouse access denied" }
+        '404': { description: "Rule or referenced resource not available" }
+        '422': { description: "Supplier currency or receiving destination needs review, or quantity or total exceeds supported limits" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: PlainText
+      description: |
+        Laravel Sanctum personal access token, in the format
+        `<id>|<random>` returned by `POST /api/v1/login`.
+
+  parameters:
+    PerPage:
+      name: per_page
+      in: query
+      description: "Items per page (default 15, max 100)."
+      schema: { type: integer, minimum: 1, maximum: 100, default: 15 }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+
+  responses:
+    Unauthenticated:
+      description: Missing or invalid token
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              message: { type: string, example: Unauthenticated. }
+              error: { type: string, example: unauthenticated }
+    Forbidden:
+      description: Authenticated but lacking the required permission
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              message: { type: string }
+              error: { type: string, example: forbidden }
+    NotFound:
+      description: Resource not found in the user's organization
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              message: { type: string }
+              error: { type: string, example: not_found }
+    ValidationError:
+      description: Validation failed
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              message: { type: string }
+              errors:
+                type: object
+                additionalProperties:
+                  type: array
+                  items: { type: string }
+    TooManyRequests:
+      description: Rate limit exceeded (60/min on /api/v1/*; 5/min on /login)
+      headers:
+        Retry-After: { schema: { type: integer }, description: Seconds until next attempt allowed }
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              message: { type: string }
+
+  schemas:
+    VariantReplenishmentInput:
+      type: object
+      required: [product_variant_id, warehouse_id, location_id, supplier_id, reorder_point, target_stock, minimum_order_quantity, unit_cost, currency]
+      properties:
+        product_variant_id: { type: integer, description: Active variant of a non-kit variant product in the organization }
+        warehouse_id: { type: integer }
+        location_id: { type: integer, description: Active receiving location inside the warehouse }
+        supplier_id: { type: integer }
+        reorder_point: { type: integer, minimum: 0, maximum: 2147483647 }
+        target_stock: { type: integer, minimum: 1, maximum: 2147483647, description: Must exceed reorder_point }
+        reorder_quantity: { type: integer, nullable: true, minimum: 1, maximum: 2147483647, description: Optional order pack multiple; rounds target demand up }
+        minimum_order_quantity: { type: integer, minimum: 1, maximum: 2147483647 }
+        unit_cost: { type: string, description: Nonnegative supplier-currency unit cost with at most two decimal places }
+        currency: { type: string, pattern: '^[A-Z]{3}$', description: Must match current supplier currency or organization fallback }
+        supplier_sku: { type: string, nullable: true, maxLength: 255 }
+        auto_reorder: { type: boolean, default: false }
+    MessageResponse:
+      type: object
+      properties:
+        message: { type: string }
+
+    PaginationEnvelope:
+      type: object
+      properties:
+        data: { type: array, items: { type: object } }
+        links:
+          type: object
+          properties:
+            first: { type: string, nullable: true }
+            last: { type: string, nullable: true }
+            prev: { type: string, nullable: true }
+            next: { type: string, nullable: true }
+        meta:
+          type: object
+          properties:
+            current_page: { type: integer }
+            from: { type: integer, nullable: true }
+            last_page: { type: integer }
+            path: { type: string }
+            per_page: { type: integer }
+            to: { type: integer, nullable: true }
+            total: { type: integer }
+
+    Product:
+      type: object
+      properties:
+        id: { type: integer }
+        sku: { type: string }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        price: { type: number, nullable: true }
+        selling_price: { type: number, nullable: true }
+        purchase_price: { type: number, nullable: true }
+        tax_rate: { type: string, nullable: true, description: "Tax rate in percent the product is sold at (\"27.000\"); price and selling_price are net of it. Null when not set." }
+        currency: { type: string, nullable: true }
+        price_in_currencies:
+          type: object
+          additionalProperties: { type: number }
+          description: "Cached conversions of `price` into other supported currencies."
+        stock: { type: integer }
+        total_stock: { type: integer, description: "Includes variant stock when has_variants." }
+        min_stock: { type: integer, nullable: true }
+        max_stock: { type: integer, nullable: true }
+        barcode: { type: string, nullable: true }
+        notes: { type: string, nullable: true }
+        image: { type: string, nullable: true }
+        images: { type: array, items: { type: string } }
+        image_urls:
+          type: array
+          description: Authenticated API URLs for images, including private external files. On update, send an existing URL as images[].url to retain it, or a base64 data URL as images[].preview for a new image.
+          items: { type: string }
+        thumbnail: { type: string, nullable: true }
+        is_active: { type: boolean }
+        has_variants: { type: boolean }
+        tracking_type: { type: string, enum: [none, batch, serial] }
+        metadata: { type: object, additionalProperties: true, nullable: true }
+        is_low_stock: { type: boolean }
+        is_out_of_stock: { type: boolean }
+        profit: { type: number, nullable: true }
+        profit_margin: { type: number, nullable: true }
+        category: { type: object, nullable: true }
+        location: { type: object, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    ProductInput:
+      type: object
+      required: [sku, name]
+      properties:
+        sku: { type: string, maxLength: 255 }
+        name: { type: string, maxLength: 255 }
+        description: { type: string, nullable: true }
+        price: { type: number, minimum: 0 }
+        selling_price: { type: number, minimum: 0 }
+        purchase_price: { type: number, minimum: 0 }
+        tax_rate: { type: number, minimum: 0, maximum: 100, nullable: true, description: "Tax rate in percent, up to 3 decimals. Prices stay net (tax exclusive); null clears it." }
+        currency: { type: string, maxLength: 3 }
+        stock: { type: integer, minimum: 0 }
+        min_stock: { type: integer, minimum: 0 }
+        max_stock: { type: integer, minimum: 0 }
+        barcode: { type: string, maxLength: 255 }
+        notes: { type: string }
+        category_id: { type: integer }
+        location_id: { type: integer }
+        is_active: { type: boolean }
+        tracking_type: { type: string, enum: [none, batch, serial] }
+        metadata: { type: object, additionalProperties: true }
+
+    ProductOption:
+      type: object
+      properties:
+        id: { type: integer }
+        product_id: { type: integer }
+        name: { type: string }
+        values:
+          type: array
+          items: { type: string }
+        position: { type: integer }
+
+    ProductVariant:
+      type: object
+      properties:
+        id: { type: integer }
+        product_id: { type: integer }
+        sku: { type: string, nullable: true }
+        barcode: { type: string, nullable: true }
+        title: { type: string, nullable: true }
+        option_values: { type: object, additionalProperties: { type: string } }
+        price: { type: number, nullable: true }
+        purchase_price: { type: number, nullable: true }
+        compare_at_price: { type: number, nullable: true }
+        stock: { type: integer }
+        min_stock: { type: integer, nullable: true }
+        image: { type: string, nullable: true }
+        weight: { type: number, nullable: true }
+        weight_unit: { type: string, enum: [kg, lb, oz, g], nullable: true }
+        is_active: { type: boolean }
+        requires_shipping: { type: boolean }
+        position: { type: integer }
+        metadata: { type: object, additionalProperties: true, nullable: true }
+
+    ProductVariantInput:
+      type: object
+      required: [option_values]
+      properties:
+        sku: { type: string, maxLength: 255 }
+        barcode: { type: string, maxLength: 255 }
+        title: { type: string, maxLength: 255 }
+        option_values: { type: object, additionalProperties: { type: string } }
+        price: { type: number, minimum: 0 }
+        purchase_price: { type: number, minimum: 0 }
+        compare_at_price: { type: number, minimum: 0 }
+        stock: { type: integer, minimum: 0 }
+        min_stock: { type: integer, minimum: 0 }
+        image: { type: string, maxLength: 255 }
+        weight: { type: number, minimum: 0 }
+        weight_unit: { type: string, enum: [kg, lb, oz, g] }
+        is_active: { type: boolean }
+        requires_shipping: { type: boolean }
+        position: { type: integer, minimum: 0 }
+        metadata: { type: object, additionalProperties: true }
+
+    Order:
+      type: object
+      properties:
+        id: { type: integer }
+        order_number: { type: string }
+        channel_order_number: { type: string, nullable: true, description: Human-readable sales-channel order number }
+        source: { type: string, nullable: true }
+        external_id: { type: string, nullable: true }
+        customer_name: { type: string }
+        customer_email: { type: string, format: email, nullable: true }
+        customer_address: { type: string, nullable: true }
+        status: { type: string, enum: [pending, processing, shipped, delivered, cancelled] }
+        subtotal: { type: number, description: "Gross merchandise: the sum of quantity x unit price." }
+        discount_type: { type: string, enum: [percent, fixed], nullable: true, description: "Order-level discount type." }
+        discount_value: { type: number, nullable: true, description: "Order-level discount as entered." }
+        discount_amount: { type: number, description: "Whole discount (line discounts plus the order discount): subtotal - discount_amount + tax + shipping = total." }
+        line_discount_total: { type: number, description: "Present when items are loaded." }
+        order_discount_amount: { type: number, description: "Present when items are loaded." }
+        tax: { type: number, description: "Sum of the line taxes, plus any order-level tax." }
+        tax_breakdown:
+          type: array
+          description: "Present when items are loaded. Taxable amount and tax per line tax rate (highest first), then one entry with a null rate for tax entered as an amount."
+          items:
+            type: object
+            properties:
+              rate: { type: string, nullable: true }
+              taxable: { type: string }
+              tax: { type: string }
+        shipping: { type: number }
+        total: { type: number, description: "Computed on the server, never taken from the client." }
+        amount_paid: { type: number, description: "Present only with `view_payments` (role and token)." }
+        balance_due: { type: number, description: "Present only with `view_payments`." }
+        payment_status: { type: string, enum: [unpaid, partial, paid, overpaid, refunded], description: "Present only with `view_payments`." }
+        currency: { type: string }
+        order_date: { type: string, format: date-time, nullable: true }
+        shipped_at: { type: string, format: date-time, nullable: true }
+        delivered_at: { type: string, format: date-time, nullable: true }
+        notes: { type: string, nullable: true }
+        metadata: { type: object, additionalProperties: true, nullable: true }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/OrderItem' }
+        items_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    OrderItem:
+      type: object
+      properties:
+        id: { type: integer }
+        order_id: { type: integer }
+        product_id: { type: integer }
+        product_name: { type: string }
+        sku: { type: string, nullable: true }
+        quantity: { type: integer }
+        unit_price: { type: number }
+        subtotal: { type: number, description: "Gross: quantity x unit price, before the line discount." }
+        discount_type: { type: string, enum: [percent, fixed], nullable: true }
+        discount_value: { type: number, nullable: true }
+        discount_amount: { type: number }
+        net_amount: { type: string, description: "subtotal - discount_amount: the line's net before tax." }
+        tax_rate: { type: string, nullable: true, description: "Percent the line was taxed at. Null when its tax is an amount as sent." }
+        tax: { type: number }
+        total: { type: number, description: "subtotal - discount_amount + tax" }
+        metadata: { type: object, additionalProperties: true, nullable: true }
+
+    OrderPayment:
+      type: object
+      properties:
+        id: { type: integer }
+        order_id: { type: integer }
+        type: { type: string, enum: [payment, refund] }
+        amount: { type: string, description: "Positive decimal; `type` says which way the money moved." }
+        method: { type: string, enum: [cash, card, bank_transfer, cheque, other] }
+        method_label: { type: string }
+        reference: { type: string, nullable: true }
+        paid_at: { type: string, format: date-time }
+        notes: { type: string, nullable: true }
+        recorded_by: { type: object, nullable: true, properties: { id: { type: integer }, name: { type: string } } }
+        voided_at: { type: string, format: date-time, nullable: true }
+        void_reason: { type: string, nullable: true }
+        voided_by: { type: object, nullable: true, properties: { id: { type: integer }, name: { type: string } } }
+        created_at: { type: string, format: date-time }
+
+    OrderPaymentInput:
+      type: object
+      required: [amount, method]
+      properties:
+        amount: { type: number, exclusiveMinimum: 0 }
+        method: { type: string, enum: [cash, card, bank_transfer, cheque, other] }
+        reference: { type: string, maxLength: 255 }
+        paid_at: { type: string, description: "Date (YYYY-MM-DD, stored at midday UTC) or date-time. Defaults to now." }
+        notes: { type: string, maxLength: 2000 }
+        allow_overpayment: { type: boolean, default: false, description: "Payments only." }
+
+    OrderPaymentResult:
+      type: object
+      properties:
+        message: { type: string }
+        data: { $ref: '#/components/schemas/OrderPayment' }
+        order:
+          type: object
+          properties:
+            id: { type: integer }
+            total: { type: string }
+            amount_paid: { type: string }
+            balance_due: { type: string }
+            payment_status: { type: string, enum: [unpaid, partial, paid, overpaid, refunded] }
+
+    Shipment:
+      type: object
+      properties:
+        id: { type: integer }
+        order_id: { type: integer }
+        carrier: { type: string, enum: [manual, easypost], description: "The integration that owns the shipment." }
+        carrier_name: { type: string, nullable: true, description: "For example USPS, UPS, Canada Post." }
+        service: { type: string, nullable: true }
+        tracking_number: { type: string, nullable: true }
+        tracking_url: { type: string, nullable: true }
+        to_address: { type: object, nullable: true, description: "EasyPost address shape: name, company, street1, street2, city, state, zip, country, phone, email." }
+        has_label: { type: boolean }
+        cost: { type: string, nullable: true }
+        currency: { type: string, nullable: true }
+        weight_oz: { type: string, nullable: true }
+        length_in: { type: string, nullable: true }
+        width_in: { type: string, nullable: true }
+        height_in: { type: string, nullable: true }
+        status: { type: string, enum: [pending, label_created, shipped, in_transit, delivered, exception, cancelled] }
+        status_label: { type: string }
+        tracking_status_detail: { type: string, nullable: true }
+        warehouse: { type: object, nullable: true, properties: { id: { type: integer }, name: { type: string } } }
+        notify_customer: { type: boolean }
+        customer_notified_at: { type: string, format: date-time, nullable: true }
+        shipped_at: { type: string, format: date-time, nullable: true }
+        delivered_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              order_item_id: { type: integer }
+              product_name: { type: string }
+              sku: { type: string, nullable: true }
+              quantity: { type: integer }
+
+    ShippingRate:
+      type: object
+      properties:
+        id: { type: string, description: "Pass to `buy-label` as `rate_id`." }
+        carrier: { type: string, description: "For example USPS, UPS, FedEx, CanadaPost." }
+        service: { type: string }
+        amount: { type: string }
+        currency: { type: string }
+        delivery_days: { type: integer, nullable: true }
+
+    ShipmentInput:
+      type: object
+      properties:
+        carrier: { type: string, enum: [manual, easypost], default: manual, description: "`easypost` only once it is set up in Settings > Shipping; then quote `rates` and `buy-label`." }
+        to_address: { type: object, description: "Carrier shipments: ship-to address (name, company, street1, street2, city, state, zip, country, phone, email). Defaults to the customer's shipping address." }
+        carrier_name: { type: string, maxLength: 100 }
+        service: { type: string, maxLength: 100 }
+        tracking_number: { type: string, maxLength: 100 }
+        tracking_url: { type: string, format: uri, description: "Built automatically for USPS, UPS, FedEx, DHL, Canada Post and Purolator when omitted." }
+        cost: { type: number, minimum: 0 }
+        currency: { type: string, minLength: 3, maxLength: 3 }
+        warehouse_id: { type: integer, description: "Ship-from warehouse. Defaults to the order's warehouse." }
+        weight_oz: { type: number, minimum: 0 }
+        length_in: { type: number, minimum: 0 }
+        width_in: { type: number, minimum: 0 }
+        height_in: { type: number, minimum: 0 }
+        notify_customer: { type: boolean, description: "Email the customer their tracking details when it ships. Defaults to the organization setting." }
+        mark_shipped: { type: boolean, default: false, description: "Manual shipments only." }
+        items:
+          type: array
+          description: "Lines to ship. Omit to ship every unit not yet in a shipment."
+          items:
+            type: object
+            required: [order_item_id, quantity]
+            properties:
+              order_item_id: { type: integer }
+              quantity: { type: integer, minimum: 0 }
+
+    OrderInput:
+      type: object
+      required: [customer_name, items]
+      properties:
+        source: { type: string, maxLength: 255 }
+        external_id: { type: string, maxLength: 255 }
+        customer_name: { type: string, maxLength: 255 }
+        customer_email: { type: string, format: email, maxLength: 255 }
+        customer_address: { type: string }
+        status: { type: string, enum: [pending, processing, shipped, delivered, cancelled] }
+        currency: { type: string, maxLength: 3, description: "Defaults to USD." }
+        order_date: { type: string, format: date-time }
+        notes: { type: string }
+        metadata: { type: object, additionalProperties: true }
+        discount_type: { type: string, enum: [percent, fixed], description: "Order-level discount, applied to the merchandise net of line discounts and before tax and shipping." }
+        discount_value: { type: number, minimum: 0, description: "A percentage (0-100) or an amount up to the discounted merchandise." }
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [product_id, quantity]
+            properties:
+              product_id: { type: integer }
+              quantity: { type: integer, minimum: 1 }
+              unit_price: { type: number, minimum: 0, description: "Defaults to product.selling_price (or price)." }
+              tax: { type: number, minimum: 0, description: "Tax amount for a line without tax_rate, kept as sent." }
+              tax_rate: { type: number, minimum: 0, maximum: 100, description: "Tax rate in percent (up to 3 decimals). The server computes the line tax from it after discounts and ignores tax. Lines are not taxed from the product's rate unless you send it." }
+              discount_type: { type: string, enum: [percent, fixed] }
+              discount_value: { type: number, minimum: 0, description: "A percentage (0-100) or an amount up to quantity x unit price." }
+
+    Supplier:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        code: { type: string, nullable: true }
+        contact_name: { type: string, nullable: true }
+        email: { type: string, format: email, nullable: true }
+        phone: { type: string, nullable: true }
+        address: { type: string, nullable: true }
+        city: { type: string, nullable: true }
+        state: { type: string, nullable: true }
+        zip_code: { type: string, nullable: true }
+        country: { type: string, nullable: true }
+        full_address: { type: string, nullable: true }
+        website: { type: string, format: uri, nullable: true }
+        payment_terms: { type: string, nullable: true }
+        currency: { type: string, nullable: true }
+        notes: { type: string, nullable: true }
+        is_active: { type: boolean }
+        products_count: { type: integer }
+
+    SupplierInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 255 }
+        code: { type: string, maxLength: 255 }
+        contact_name: { type: string, maxLength: 255 }
+        email: { type: string, format: email, maxLength: 255 }
+        phone: { type: string, maxLength: 255 }
+        address: { type: string }
+        city: { type: string, maxLength: 255 }
+        state: { type: string, maxLength: 255 }
+        zip_code: { type: string, maxLength: 255 }
+        country: { type: string, maxLength: 255 }
+        website: { type: string, format: uri, maxLength: 255 }
+        payment_terms: { type: string, maxLength: 255 }
+        currency: { type: string, maxLength: 3 }
+        notes: { type: string }
+        metadata: { type: object, additionalProperties: true }
+        is_active: { type: boolean }
+
+    PurchaseOrderInput:
+      type: object
+      required: [supplier_id, order_date, currency, items]
+      properties:
+        supplier_id: { type: integer }
+        order_date: { type: string, format: date }
+        expected_date: { type: string, format: date }
+        currency: { type: string, maxLength: 3 }
+        shipping: { type: number, minimum: 0, description: "Never taxed." }
+        tax: { type: number, minimum: 0, description: "PO-level tax amount, for a PO whose lines have no tax_rate. Refused (422 on `tax`) when any line has a tax_rate. The PO's stored tax is this plus the line taxes." }
+        notes: { type: string }
+        exchange_rate_mode:
+          type: string
+          enum: [auto, manual, confirm]
+          description: "Only for a currency other than the organization's. Leave it out to apply the organization's provider rate for the order date (an update keeps the current rate unless the currency or order date changes). `auto` asks for the provider rate again; `manual` uses `exchange_rate`; `confirm` accepts the newest stored provider rate even when it is stale. `manual` and `confirm` need `override_purchase_order_exchange_rate` in the role and the token."
+        exchange_rate:
+          type: string
+          description: "1 PO currency = this many organization currency, up to 10 decimals. Sending it implies `exchange_rate_mode: manual`."
+          example: "364.35"
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [product_id, quantity, unit_cost]
+            properties:
+              product_id: { type: integer }
+              quantity: { type: integer, minimum: 1 }
+              unit_cost: { type: number, minimum: 0, description: "Net (before tax). Receiving records this net cost." }
+              supplier_sku: { type: string, maxLength: 255 }
+              tax_rate: { type: number, minimum: 0, maximum: 100, nullable: true, description: "Tax rate in percent (up to 3 decimals). The server computes the line tax from it (lines grouped by rate, each rate's tax rounded once) and ignores tax. Lines are not taxed from the product's rate unless you send it. On update, a line with an `id` that sends neither tax_rate nor tax keeps its rate or amount." }
+              tax: { type: number, minimum: 0, description: "Tax amount for a line without tax_rate, kept as sent." }
+
+    WarehouseInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 255 }
+        code:
+          type: string
+          maxLength: 50
+          description: "Unique within the organization."
+        description: { type: string, maxLength: 1000 }
+        address_line_1: { type: string, maxLength: 255 }
+        address_line_2: { type: string, maxLength: 255 }
+        city: { type: string, maxLength: 255 }
+        province: { type: string, maxLength: 255 }
+        postal_code: { type: string, maxLength: 255 }
+        country: { type: string, maxLength: 255 }
+        phone: { type: string, maxLength: 30 }
+        email: { type: string, format: email, maxLength: 255 }
+        manager_name: { type: string, maxLength: 255 }
+        timezone: { type: string, maxLength: 50 }
+        currency: { type: string, maxLength: 3 }
+        is_active: { type: boolean }
+        priority: { type: integer, minimum: 0 }
+
+    DocumentEmailInput:
+      type: object
+      properties:
+        to: { type: string, format: email, maxLength: 255, description: "Recipient override; defaults to the address on file" }
+        cc:
+          description: "CC addresses, as an array or a comma separated string"
+          oneOf:
+            - { type: array, items: { type: string, format: email } }
+            - { type: string }
+        message: { type: string, description: "Optional note included in the email body" }
+
+    Customer:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        code: { type: string, nullable: true }
+        company_name: { type: string, nullable: true }
+        contact_name: { type: string, nullable: true }
+        email: { type: string, nullable: true }
+        phone: { type: string, nullable: true }
+        billing_address: { type: string, nullable: true }
+        shipping_address: { type: string, nullable: true }
+        tax_id: { type: string, nullable: true }
+        payment_terms: { type: string, nullable: true }
+        credit_limit: { type: string, nullable: true }
+        currency: { type: string, nullable: true }
+        is_active: { type: boolean }
+        orders_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    CustomerInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 255 }
+        code: { type: string, maxLength: 255, description: "Unique within the organization." }
+        company_name: { type: string, maxLength: 255 }
+        contact_name: { type: string, maxLength: 255 }
+        email: { type: string, format: email, maxLength: 255 }
+        phone: { type: string, maxLength: 255 }
+        billing_address: { type: string }
+        billing_city: { type: string, maxLength: 255 }
+        billing_state: { type: string, maxLength: 255 }
+        billing_zip_code: { type: string, maxLength: 255 }
+        billing_country: { type: string, maxLength: 255 }
+        shipping_address: { type: string }
+        shipping_city: { type: string, maxLength: 255 }
+        shipping_state: { type: string, maxLength: 255 }
+        shipping_zip_code: { type: string, maxLength: 255 }
+        shipping_country: { type: string, maxLength: 255 }
+        tax_id: { type: string, maxLength: 255 }
+        payment_terms: { type: string, maxLength: 255 }
+        credit_limit: { type: number, minimum: 0 }
+        currency: { type: string, maxLength: 3 }
+        notes: { type: string }
+        is_active: { type: boolean }
+
+    ReturnOrder:
+      type: object
+      properties:
+        id: { type: integer }
+        return_number: { type: string }
+        order_id: { type: integer }
+        type: { type: string, enum: [return, exchange] }
+        status: { type: string, enum: [pending, approved, received, completed, rejected] }
+        reason: { type: string }
+        notes: { type: string, nullable: true }
+        refund_amount: { type: string }
+        completed_at: { type: string, format: date-time, nullable: true }
+        order: { type: object, properties: { id: { type: integer }, order_number: { type: string }, customer_name: { type: string } } }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: integer }
+              order_item_id: { type: integer }
+              product_id: { type: integer }
+              quantity: { type: integer }
+              condition: { type: string, enum: [new, used, damaged] }
+              restock: { type: boolean }
+
+    ReturnOrderInput:
+      type: object
+      required: [order_id, type, reason, items]
+      properties:
+        order_id: { type: integer }
+        type: { type: string, enum: [return, exchange] }
+        reason: { type: string, maxLength: 1000 }
+        notes: { type: string, maxLength: 2000 }
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [order_item_id, quantity, condition, restock]
+            properties:
+              order_item_id: { type: integer, description: "A line of the order in order_id" }
+              quantity: { type: integer, minimum: 1 }
+              condition: { type: string, enum: [new, used, damaged] }
+              restock: { type: boolean }
+
+    StockTransfer:
+      type: object
+      properties:
+        id: { type: integer }
+        transfer_number: { type: string }
+        status: { type: string, enum: [pending, prepared, in_transit, completed, cancelled] }
+        from_location_id: { type: integer }
+        to_location_id: { type: integer }
+        is_inter_warehouse: { type: boolean }
+        shipping_method: { type: string, nullable: true }
+        tracking_number: { type: string, nullable: true }
+        prepared_at: { type: string, format: date-time, nullable: true }
+        stock_dispatched_at: { type: string, format: date-time, nullable: true }
+        shipped_at: { type: string, format: date-time, nullable: true }
+        completed_at: { type: string, format: date-time, nullable: true }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: integer }
+              product_id: { type: integer }
+              product_variant_id: { type: integer, nullable: true, description: "Required for products sold by variant" }
+              quantity: { type: integer }
+
+    StockTransferInput:
+      type: object
+      required: [from_location_id, to_location_id, items]
+      properties:
+        from_location_id: { type: integer }
+        to_location_id: { type: integer, description: "Must differ from from_location_id" }
+        notes: { type: string, maxLength: 1000 }
+        shipping_method: { type: string, maxLength: 255 }
+        tracking_number: { type: string, maxLength: 255 }
+        estimated_arrival: { type: string, format: date }
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [product_id, quantity]
+            properties:
+              product_id: { type: integer }
+              product_variant_id: { type: integer, nullable: true, description: "Required for products sold by variant" }
+              quantity: { type: integer, minimum: 1 }
+              notes: { type: string, maxLength: 500 }
+
+    StockAuditInput:
+      type: object
+      required: [name, audit_type]
+      properties:
+        name: { type: string, maxLength: 255 }
+        description: { type: string, maxLength: 1000 }
+        audit_type: { type: string, enum: [full, cycle, spot] }
+        require_variance_approval: { type: boolean, default: false, description: "Require supervisor approval of variances and resolve recount requests before completion. Fixed once the audit starts." }
+        warehouse_id: { type: integer, description: "Count each location bin in this warehouse; warehouse access is required" }
+        warehouse_location_id: { type: integer, description: "Limit the audit to this location, within warehouse_id when provided" }
+        notes: { type: string, maxLength: 2000 }
+        product_ids:
+          type: array
+          items: { type: integer }
+          description: "Audit exactly these products (takes precedence over warehouse_location_id)"
+
+    Webhook:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        url: { type: string, format: uri }
+        events: { type: array, items: { type: string } }
+        is_active: { type: boolean }
+        deliveries_count: { type: integer }
+        created_at: { type: string, format: date-time }
+
+    WebhookInput:
+      type: object
+      required: [name, url, events]
+      properties:
+        name: { type: string, maxLength: 255 }
+        url: { type: string, format: uri, maxLength: 2048, description: "Must not be a local, metadata, private or reserved address" }
+        events:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum: [product.created, product.updated, product.deleted, product.low_stock, product.out_of_stock, order.created, order.updated, order.status_changed, order.approved, order.rejected, stock.adjusted, purchase_order.created, purchase_order.received, purchase_order.cancelled, customer.created, customer.updated, customer.deleted, return.created, return.received, transfer.created, transfer.completed, work_order.completed, stock_audit.completed, payment.recorded, payment.voided]
+        is_active: { type: boolean }
+
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        email: { type: string, format: email }
+        role: { type: string, enum: [admin, manager, member] }
+        organization_id: { type: integer }
+        two_factor_enabled: { type: boolean }
+        roles:
+          type: array
+          items: { type: object, properties: { id: { type: integer }, name: { type: string }, slug: { type: string } } }
+
+    OrganizationAccessInput:
+      type: object
+      properties:
+        role_ids:
+          type: array
+          items: { type: integer }
+          uniqueItems: true
+          description: Roles the caller can grant in this organization. An empty list clears the assignments on update.
+        warehouse_ids:
+          type: array
+          nullable: true
+          items: { type: integer }
+          uniqueItems: true
+          description: Accessible warehouses to assign. Supplying a list requires manage_warehouse_users. Omit or send null to preserve existing assignments.
+
+    OrganizationMember:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        email: { type: string, format: email }
+        kind: { type: string, enum: [home, added] }
+        home_organization: { type: object, nullable: true, properties: { id: { type: integer }, name: { type: string } } }
+        role: { type: string, nullable: true, enum: [admin, manager, member, null] }
+        roles: { type: array, items: { type: object, properties: { id: { type: integer }, name: { type: string }, slug: { type: string } } } }
+        warehouses: { type: array, items: { type: object, properties: { id: { type: integer }, name: { type: string } } } }
+        joined_at: { type: string, format: date-time, nullable: true }
+        can: { type: object, properties: { edit: { type: boolean }, remove: { type: boolean } } }
+
+    OrganizationInvitation:
+      type: object
+      properties:
+        id: { type: integer }
+        email: { type: string, format: email }
+        name: { type: string, nullable: true }
+        role: { type: string, enum: [admin, manager, member] }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+
+    UserInput:
+      type: object
+      required: [name, email, role]
+      properties:
+        name: { type: string, maxLength: 255 }
+        email: { type: string, format: email, maxLength: 255 }
+        password: { type: string, description: "Required on create; optional on update" }
+        password_confirmation: { type: string }
+        role: { type: string, enum: [admin, manager, member] }
+        role_ids:
+          type: array
+          items: { type: integer }
+          description: "Custom roles of this organization (or system roles)"

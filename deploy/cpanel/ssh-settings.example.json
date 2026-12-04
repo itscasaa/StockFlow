@@ -1,0 +1,6 @@
+{
+  "ssh_host": "my-stockflow-server",
+  "ssh_port": 22,
+  "app_dir": "/home/username/stockflow",
+  "php_binary": "/opt/cpanel/ea-php84/root/usr/bin/php"
+}
