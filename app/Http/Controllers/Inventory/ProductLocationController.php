@@ -39,8 +39,11 @@ class ProductLocationController extends Controller
         $activeWarehouseId = session('active_warehouse_id');
 
         $locations = ProductLocation::forOrganization($organizationId)
-            ->with('warehouse:id,name,code')
-            ->withCount('products')
+            ->with([
+                'warehouse:id,name,code',
+                'packages:id,location_id,package_code,sender_company,item_name,quantity,recipient_name,recipient_phone,destination,status',
+            ])
+            ->withCount(['products', 'packages'])
             ->tap(fn ($q) => $this->warehouseAccess->scopeLocations($q, $request->user()))
             ->when($activeWarehouseId, function ($query, $warehouseId) {
                 $query->where('warehouse_id', $warehouseId);

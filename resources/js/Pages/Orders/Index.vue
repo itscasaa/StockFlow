@@ -212,7 +212,10 @@ const selectClass =
                     <Badge :variant="statusVariant(row.status)" size="sm" dot>{{ statusText(row.status) }}</Badge>
                 </template>
                 <template #cell-payment_status="{ row }">
-                    <Badge v-if="row.payment_status" :variant="paymentStatusVariant(row.payment_status)" size="sm" dot>{{ t(`payments.status.${row.payment_status}`) }}</Badge>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <Badge v-if="row.payment_status" :variant="paymentStatusVariant(row.payment_status)" size="sm" dot>{{ t(`payments.status.${row.payment_status}`) }}</Badge>
+                        <Badge v-if="row.payment_method" variant="neutral" size="sm">{{ row.payment_method === 'cod' ? 'COD' : (row.payment_method === 'cash' ? 'Tunai' : 'Transfer') }}</Badge>
+                    </div>
                 </template>
                 <template #cell-source="{ row }">
                     <Badge variant="neutral" size="sm">{{ sourceText(row.source) }}</Badge>

@@ -198,7 +198,27 @@ class OrderController extends Controller
         // SequenceNumberRetry) lives in OrderService so every surface — web,
         // REST, GraphQL, MCP — creates orders with identical invariants.
         try {
-            $this->orderService->create($validated, $request->user());
+            $order = $this->orderService->create($validated, $request->user());
+
+            if (! empty($validated['payment_method'])) {
+                $order->payment_method = $validated['payment_method'];
+                $order->save();
+            }
+
+            if (! empty($validated['mark_as_paid']) && (float) $order->total > 0) {
+                \App\Models\Order\OrderPayment::create([
+                    'organization_id' => $order->organization_id,
+                    'order_id' => $order->id,
+                    'user_id' => $request->user()->id,
+                    'type' => 'payment',
+                    'amount' => $order->total,
+                    'method' => $validated['payment_method'] ?? 'transfer',
+                    'paid_at' => now(),
+                    'notes' => 'Pembayaran dicatat saat pembuatan pesanan',
+                ]);
+                $order->syncPaymentState();
+                $order->save();
+            }
 
             return redirect()->route('orders.index')
                 ->with('success', __('Order created successfully.'));

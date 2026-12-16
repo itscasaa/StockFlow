@@ -107,6 +107,11 @@ class ProductCategory extends Model
         return $this->hasMany(Product::class, 'category_id');
     }
 
+    public function packages(): HasMany
+    {
+        return $this->hasMany(\App\Models\Shipping\Package::class, 'category_id');
+    }
+
     /**
      * Scope a query to only include categories from a specific organization.
      *

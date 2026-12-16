@@ -102,6 +102,11 @@ class ProductLocation extends Model
         return $this->hasMany(Product::class, 'location_id');
     }
 
+    public function packages(): HasMany
+    {
+        return $this->hasMany(\App\Models\Shipping\Package::class, 'location_id');
+    }
+
     /**
      * Scope a query to only include locations from a specific organization.
      *

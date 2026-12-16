@@ -16,7 +16,6 @@ import ActivityTimeline from '@/Components/ActivityTimeline.vue';
 import VariantsTable from '@/Components/VariantsTable.vue';
 import BatchList from '@/Components/BatchList.vue';
 import SerialList from '@/Components/SerialList.vue';
-import WarehouseStockLevels from '@/Components/WarehouseStockLevels.vue';
 import { Head, Link, router } from '@inertiajs/vue3';
 import { ref, onMounted, computed, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -68,6 +67,7 @@ const props = defineProps({
     // Kits only: per component its free stock, how many kits it allows,
     // whether it holds the kit back and how many more one more kit needs.
     kitComponents: { type: Array, default: () => [] },
+    recentOrderPayments: { type: Array, default: () => [] },
     pluginComponents: Object,
 });
 
@@ -365,22 +365,6 @@ const fieldInput = 'h-9 w-full rounded-md border border-border-subtle bg-surface
                 >
                     <template #icon><Boxes :size="18" /></template>
                 </StatTile>
-                <StatTile
-                    :label="t('products.show.sellingPrice')"
-                    :value="formatCurrency(product.display_price ?? product.price)"
-                    :hint="product.currency || organizationCurrency"
-                    icon-tone="success"
-                >
-                    <template #icon><DollarSign :size="18" /></template>
-                </StatTile>
-                <StatTile
-                    :label="t('products.show.totalValue')"
-                    :value="formatCurrency(valueAtPrice)"
-                    :hint="t('products.show.stockAtPrice')"
-                    icon-tone="violet"
-                >
-                    <template #icon><Wallet :size="18" /></template>
-                </StatTile>
             </section>
 
             <div class="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-3">
@@ -446,70 +430,30 @@ const fieldInput = 'h-9 w-full rounded-md border border-border-subtle bg-surface
                         </div>
                     </Card>
 
-                    <!-- Pricing -->
+                    <!-- Status Pembayaran Pesanan (Lunas / COD) -->
                     <Card :padded="false">
-                        <div class="px-5 pt-5"><h3 class="text-sm font-semibold text-text-primary">{{ t('products.show.pricingInfo') }}</h3></div>
+                        <div class="px-5 pt-5"><h3 class="text-sm font-semibold text-text-primary">Status Pembayaran Pesanan</h3></div>
                         <div class="p-5">
-                            <div class="grid grid-cols-2 gap-4">
-                                <div>
-                                    <h4 class="mb-1 text-sm font-medium text-text-tertiary">{{ t('products.show.sellingPrice') }}</h4>
-                                    <p class="text-2xl font-bold tabular-nums text-text-primary">
-                                        {{ formatCurrency(product.display_price ?? product.price) }}
-                                    </p>
-                                    <p v-if="product.currency" class="mt-1 text-xs text-text-tertiary">
-                                        {{ t('products.show.currencyValue', { currency: product.currency }) }}
-                                    </p>
-                                    <p v-if="product.tax_rate != null" class="mt-1 text-xs text-text-secondary">
-                                        {{ t('tax.grossWithRate', { amount: formatCurrency(grossFromNet(product.price, product.tax_rate)), rate: formatTaxRate(product.tax_rate) }) }}
-                                    </p>
-                                </div>
-                                <div v-if="product.purchase_price">
-                                    <h4 class="mb-1 text-sm font-medium text-text-tertiary">{{ t('products.show.purchasePrice') }}</h4>
-                                    <p class="text-2xl font-bold tabular-nums text-text-primary">
-                                        {{ formatCurrency(product.purchase_price) }}
-                                    </p>
-                                    <p class="mt-1 text-xs text-text-tertiary">
-                                        {{ t('products.show.whatYouPaid') }}
-                                    </p>
-                                </div>
+                            <div v-if="recentOrderPayments.length === 0" class="text-xs text-text-secondary">
+                                Belum ada pesanan tercatat untuk barang ini.
                             </div>
-
-                            <!-- Profit Information -->
-                            <div v-if="product.purchase_price && product.price" class="mt-6 grid grid-cols-3 gap-4 rounded-lg border border-status-success/20 bg-status-success-soft p-4">
-                                <div>
-                                    <h4 class="mb-1 text-xs font-medium text-status-success">{{ t('products.show.profitPerUnit') }}</h4>
-                                    <p class="text-lg font-bold tabular-nums text-status-success">
-                                        {{ formatCurrency(product.price - product.purchase_price) }}
-                                    </p>
-                                </div>
-                                <div>
-                                    <h4 class="mb-1 text-xs font-medium text-status-success">{{ t('products.show.profitMargin') }}</h4>
-                                    <p class="text-lg font-bold tabular-nums text-status-success">
-                                        {{ formatPercent(((product.price - product.purchase_price) / product.price * 100)) }}
-                                    </p>
-                                </div>
-                                <div>
-                                    <h4 class="mb-1 text-xs font-medium text-status-success">{{ t('products.show.totalProfitInStock') }}</h4>
-                                    <p class="text-lg font-bold tabular-nums text-status-success">
-                                        {{ formatCurrency(valueAtPrice - valueAtCost) }}
-                                    </p>
-                                </div>
-                            </div>
-
-                            <!-- Additional Currencies -->
-                            <div v-if="product.price_in_currencies && Object.keys(product.price_in_currencies).length > 0" class="mt-6">
-                                <h4 class="mb-3 text-sm font-medium text-text-tertiary">{{ t('products.show.altCurrencies') }}</h4>
-                                <div class="grid grid-cols-3 gap-3">
-                                    <div
-                                        v-for="(price, currency) in product.price_in_currencies"
-                                        :key="currency"
-                                        class="rounded-lg border border-border-subtle bg-surface-canvas p-3"
-                                    >
-                                        <p class="text-xs text-text-tertiary">{{ currency }}</p>
-                                        <p class="text-lg font-semibold tabular-nums text-text-primary">
-                                            {{ formatMoney(price, currency) }}
-                                        </p>
+                            <div v-else class="space-y-2">
+                                <div
+                                    v-for="ord in recentOrderPayments"
+                                    :key="ord.order_id"
+                                    class="flex flex-col gap-1.5 rounded-md border border-border-subtle bg-surface-canvas p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                                >
+                                    <div>
+                                        <Link :href="route('orders.show', ord.order_id)" class="font-mono font-semibold text-brand hover:underline">
+                                            {{ ord.order_number }}
+                                        </Link>
+                                        <span class="mx-1.5 text-text-tertiary">&middot;</span>
+                                        <span class="font-medium text-text-primary">{{ ord.customer_name }}</span>
+                                        <span class="ml-1.5 text-text-tertiary">({{ ord.quantity }} unit)</span>
                                     </div>
+                                    <Badge :variant="ord.payment_status === 'paid' ? 'success' : 'warning'" size="sm" dot>
+                                        {{ ord.payment_status === 'paid' ? 'Sudah Dibayar (Lunas)' : (ord.payment_method === 'cod' ? 'Belum Dibayar (COD)' : 'Belum Dibayar') }}
+                                    </Badge>
                                 </div>
                             </div>
                         </div>
@@ -534,20 +478,6 @@ const fieldInput = 'h-9 w-full rounded-md border border-border-subtle bg-surface
                             </table>
                         </TableViewport>
                     </Card>
-
-                    <!-- Per-warehouse stock and thresholds -->
-                    <WarehouseStockLevels
-                        v-if="warehouseStockLevels.length"
-                        :product-id="product.id"
-                        :levels="warehouseStockLevels"
-                        :can-edit="hasPermission('edit_products')"
-                        :product-levels="{
-                            min_stock: product.min_stock,
-                            reorder_point: product.reorder_point,
-                            reorder_quantity: product.reorder_quantity,
-                            max_stock: product.max_stock,
-                        }"
-                    />
 
                     <!-- Suppliers -->
                     <Card :padded="false">
@@ -1018,12 +948,6 @@ const fieldInput = 'h-9 w-full rounded-md border border-border-subtle bg-surface
                                             {{ product.max_stock }}
                                         </p>
                                     </div>
-                                </div>
-                                <div class="rounded-lg border border-status-success/20 bg-status-success-soft p-3">
-                                    <p class="mb-1 text-xs text-text-tertiary">{{ t('products.show.totalValue') }}</p>
-                                    <p class="text-xl font-bold tabular-nums text-status-success">
-                                        {{ formatCurrency(valueAtPrice) }}
-                                    </p>
                                 </div>
                             </div>
                         </div>

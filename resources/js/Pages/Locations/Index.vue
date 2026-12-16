@@ -10,7 +10,7 @@ import Button from '@/Components/ui/Button.vue';
 import Badge from '@/Components/ui/Badge.vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { nextTick, ref } from 'vue';
-import { Plus, Search, Pencil, Trash2, MapPin, X, QrCode } from '@lucide/vue';
+import { Plus, Search, Pencil, Trash2, MapPin, X, QrCode, Package as PackageIcon } from '@lucide/vue';
 
 import { useI18n } from 'vue-i18n';
 const props = defineProps({
@@ -26,6 +26,43 @@ const search = ref(props.filters?.search || '');
 const showCreateModal = ref(false);
 const showEditModal = ref(false);
 const editingLocation = ref(null);
+const showPackagesModal = ref(false);
+const selectedLocation = ref(null);
+
+const openPackagesModal = (location) => {
+    selectedLocation.value = location;
+    showPackagesModal.value = true;
+};
+
+const packageStatusLabel = (status) => {
+    switch (status) {
+        case 'in_warehouse':
+            return 'Masih di Gudang';
+        case 'handed_to_courier':
+            return 'Diserahkan ke Kurir';
+        case 'delivered':
+            return 'Sampai Tujuan';
+        case 'cancelled':
+            return 'Dibatalkan';
+        default:
+            return status;
+    }
+};
+
+const packageStatusVariant = (status) => {
+    switch (status) {
+        case 'in_warehouse':
+            return 'warning';
+        case 'handed_to_courier':
+            return 'info';
+        case 'delivered':
+            return 'success';
+        case 'cancelled':
+            return 'danger';
+        default:
+            return 'neutral';
+    }
+};
 // A lone warehouse (e.g. a user assigned to one) is preselected for new locations.
 const blankLocation = () => ({
     name: '',
@@ -167,10 +204,12 @@ const labelClass = 'mb-1 block text-xs font-medium text-text-secondary';
                 v-for="location in locations.data"
                 :key="location.id"
                 hoverable
+                class="cursor-pointer transition-all hover:border-brand/50"
+                @click="openPackagesModal(location)"
             >
-                <div class="mb-3 flex items-start justify-between">
+                <div class="mb-3 flex items-start justify-between gap-2">
                     <div class="flex-1">
-                        <div class="mb-1 flex items-center gap-2">
+                        <div class="mb-1 flex flex-wrap items-center gap-2">
                             <h3 class="text-base font-semibold text-text-primary">
                                 {{ location.name }}
                             </h3>
@@ -188,36 +227,49 @@ const labelClass = 'mb-1 block text-xs font-medium text-text-secondary';
                             {{ t('locations.capacityValue', { capacity: location.capacity }) }}
                         </p>
                     </div>
-                    <Badge variant="neutral" size="sm">{{ t('locations.productsCount', { count: location.products_count }, location.products_count) }}</Badge>
+                    <div class="flex flex-col items-end gap-1">
+                        <Badge variant="info" size="sm">{{ location.packages_count || 0 }} Paket</Badge>
+                        <Badge variant="neutral" size="sm">{{ t('locations.productsCount', { count: location.products_count }, location.products_count) }}</Badge>
+                    </div>
                 </div>
 
-                <div class="mt-4 flex items-center gap-1 border-t border-border-subtle pt-4">
-                    <a
-                        :href="route('locations.qr.print', location.id)"
-                        target="_blank"
-                        class="rounded-md p-1.5 text-text-tertiary transition-colors hover:bg-surface-overlay hover:text-text-primary ds-focus-ring"
-                        :aria-label="t('locations.printQrLabel')"
-                        :title="t('locations.printQrLabel')"
-                    >
-                        <QrCode :size="16" />
-                    </a>
+                <div class="mt-4 flex items-center justify-between gap-2 border-t border-border-subtle pt-4">
                     <button
-                        @click="openEditModal(location)"
-                        class="rounded-md p-1.5 text-text-tertiary transition-colors hover:bg-surface-overlay hover:text-status-success"
-                        :aria-label="t('common.edit')"
-                        :title="t('common.edit')"
+                        type="button"
+                        class="inline-flex items-center gap-1.5 text-xs font-semibold text-brand hover:underline"
+                        @click.stop="openPackagesModal(location)"
                     >
-                        <Pencil :size="16" />
+                        <PackageIcon :size="14" />
+                        <span>Lihat Paket di Rak</span>
                     </button>
-                    <button
-                        @click="deleteLocation(location)"
-                        class="rounded-md p-1.5 text-text-tertiary transition-colors hover:bg-surface-overlay hover:text-status-danger disabled:cursor-not-allowed disabled:opacity-50"
-                        :disabled="location.products_count > 0"
-                        :aria-label="t('common.delete')"
-                        :title="t('common.delete')"
-                    >
-                        <Trash2 :size="16" />
-                    </button>
+                    <div class="flex items-center gap-1" @click.stop>
+                        <a
+                            :href="route('locations.qr.print', location.id)"
+                            target="_blank"
+                            class="rounded-md p-1.5 text-text-tertiary transition-colors hover:bg-surface-overlay hover:text-text-primary ds-focus-ring"
+                            :aria-label="t('locations.printQrLabel')"
+                            :title="t('locations.printQrLabel')"
+                        >
+                            <QrCode :size="16" />
+                        </a>
+                        <button
+                            @click="openEditModal(location)"
+                            class="rounded-md p-1.5 text-text-tertiary transition-colors hover:bg-surface-overlay hover:text-status-success"
+                            :aria-label="t('common.edit')"
+                            :title="t('common.edit')"
+                        >
+                            <Pencil :size="16" />
+                        </button>
+                        <button
+                            @click="deleteLocation(location)"
+                            class="rounded-md p-1.5 text-text-tertiary transition-colors hover:bg-surface-overlay hover:text-status-danger disabled:cursor-not-allowed disabled:opacity-50"
+                            :disabled="location.products_count > 0"
+                            :aria-label="t('common.delete')"
+                            :title="t('common.delete')"
+                        >
+                            <Trash2 :size="16" />
+                        </button>
+                    </div>
                 </div>
             </Card>
 
@@ -437,6 +489,63 @@ const labelClass = 'mb-1 block text-xs font-medium text-text-secondary';
                             <Button :loading="locationForm.processing" type="submit" variant="default" size="sm">{{ t('locations.updateLocation') }}</Button>
                         </div>
                     </form>
+                </div>
+            </div>
+        </DialogSurface>
+        <!-- Modal: Daftar Paket di Rak -->
+        <DialogSurface :show="showPackagesModal" @close="showPackagesModal = false">
+            <div v-if="showPackagesModal && selectedLocation" class="fixed inset-0 z-50 flex items-center justify-center p-4">
+                <div class="fixed inset-0 bg-black/50" @click="showPackagesModal = false"></div>
+                <div class="relative z-10 flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-border-subtle bg-surface-raised shadow-xl">
+                    <div class="flex items-center justify-between border-b border-border-subtle px-5 py-4">
+                        <div>
+                            <h3 class="text-base font-semibold text-text-primary">
+                                Paket di {{ selectedLocation.name }}
+                                <span class="ml-1.5 rounded bg-surface-overlay px-2 py-0.5 font-mono text-xs text-text-secondary">{{ selectedLocation.code }}</span>
+                            </h3>
+                            <p class="mt-0.5 text-xs text-text-secondary">
+                                Daftar kode paket, nama barang, dan penerima yang tersimpan di rak ini.
+                            </p>
+                        </div>
+                        <button type="button" class="rounded-md p-1 text-text-tertiary hover:bg-surface-overlay hover:text-text-primary" @click="showPackagesModal = false">
+                            <X :size="18" />
+                        </button>
+                    </div>
+
+                    <div class="flex-1 overflow-y-auto p-5">
+                        <div v-if="!selectedLocation.packages || selectedLocation.packages.length === 0" class="flex flex-col items-center gap-2 py-10 text-center">
+                            <PackageIcon :size="28" class="text-text-tertiary" />
+                            <p class="text-sm font-medium text-text-primary">Belum ada paket di rak ini</p>
+                            <p class="text-xs text-text-tertiary">Pilih rak ini saat mencatat paket masuk di menu Paket &amp; Kurir.</p>
+                        </div>
+
+                        <div v-else class="space-y-3">
+                            <div
+                                v-for="pkg in selectedLocation.packages"
+                                :key="pkg.id"
+                                class="rounded-lg border border-border-subtle bg-surface-canvas p-4 space-y-2"
+                            >
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <span class="font-mono text-sm font-bold text-text-primary">{{ pkg.package_code }}</span>
+                                    <Badge :variant="packageStatusVariant(pkg.status)" size="sm" dot>
+                                        {{ packageStatusLabel(pkg.status) }}
+                                    </Badge>
+                                </div>
+                                <div class="text-sm font-semibold text-text-primary">
+                                    {{ pkg.item_name }} <span class="font-normal text-text-secondary">({{ pkg.quantity }} pcs)</span>
+                                </div>
+                                <div class="grid grid-cols-1 gap-1.5 text-xs text-text-secondary sm:grid-cols-2">
+                                    <div>Asal PT: <strong class="text-text-primary">{{ pkg.sender_company }}</strong></div>
+                                    <div>Penerima: <strong class="text-text-primary">{{ pkg.recipient_name || '-' }}</strong><span v-if="pkg.recipient_phone"> ({{ pkg.recipient_phone }})</span></div>
+                                    <div class="sm:col-span-2">Tujuan: <span class="text-text-primary">{{ pkg.destination }}</span></div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex justify-end gap-2 border-t border-border-subtle bg-surface-canvas px-5 py-3">
+                        <Button type="button" variant="secondary" size="sm" @click="showPackagesModal = false">Tutup</Button>
+                    </div>
                 </div>
             </div>
         </DialogSurface>

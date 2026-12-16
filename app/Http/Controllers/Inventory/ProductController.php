@@ -297,8 +297,35 @@ class ProductController extends Controller
 
         $kit = $product->type === 'kit' ? app(KitSaleService::class)->breakdown($product) : null;
 
+        $recentOrderPayments = \App\Models\Order\OrderItem::query()
+            ->where('product_id', $product->id)
+            ->whereHas('order', fn ($q) => $q->where('organization_id', $organizationId))
+            ->with('order:id,order_number,customer_name,payment_method,payment_status,total,amount_paid,currency')
+            ->latest('id')
+            ->limit(5)
+            ->get()
+            ->map(function ($item) {
+                $o = $item->order;
+                $total = (float) ($o->total ?? 0);
+                $paid = (float) ($o->amount_paid ?? 0);
+                $remaining = max(0, $total - $paid);
+                return [
+                    'order_id' => $o->id,
+                    'order_number' => $o->order_number,
+                    'customer_name' => $o->customer_name,
+                    'quantity' => (int) $item->quantity,
+                    'payment_method' => $o->payment_method ?? 'cod',
+                    'payment_status' => is_object($o->payment_status) ? $o->payment_status->value : ($o->payment_status ?? 'unpaid'),
+                    'total' => $total,
+                    'amount_paid' => $paid,
+                    'cod_receivable' => $remaining,
+                    'currency' => $o->currency ?? 'IDR',
+                ];
+            });
+
         $data = [
             'product' => $product,
+            'recentOrderPayments' => $recentOrderPayments,
             'activities' => $activities,
             'priceHistory' => $priceHistory,
             'supplierCosts' => (object) $supplierCosts,

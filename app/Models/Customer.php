@@ -72,6 +72,7 @@ class Customer extends Model
         'contact_name',
         'email',
         'phone',
+        'recipient_phone',
         'billing_address',
         'billing_city',
         'billing_state',

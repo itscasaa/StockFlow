@@ -35,6 +35,8 @@ const props = defineProps({
     companySummary: { type: Array, default: () => [] },
     senderCompanies: { type: Array, default: () => [] },
     warehouses: { type: Array, default: () => [] },
+    locations: { type: Array, default: () => [] },
+    categories: { type: Array, default: () => [] },
     suppliers: { type: Array, default: () => [] },
     filters: { type: Object, default: () => ({}) },
     can: { type: Object, default: () => ({}) },
@@ -159,6 +161,8 @@ const createForm = useForm({
     sender_company: '',
     supplier_id: '',
     warehouse_id: '',
+    location_id: '',
+    category_id: '',
     item_name: '',
     quantity: 1,
     weight_kg: '',
@@ -248,6 +252,8 @@ const editForm = useForm({
     sender_company: '',
     supplier_id: '',
     warehouse_id: '',
+    location_id: '',
+    category_id: '',
     item_name: '',
     quantity: 1,
     weight_kg: '',
@@ -296,8 +302,8 @@ const labelCls = 'block text-xs font-medium text-text-secondary mb-1';
 <template>
     <Head title="Paket & Pengiriman" />
 
-    <AppLayout :table-page="true">
-        <div class="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+    <AppLayout>
+        <div class="mx-auto max-w-7xl space-y-5 px-3 py-4 sm:px-6 sm:py-6 lg:px-8">
             <!-- Page Header -->
             <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
@@ -512,7 +518,7 @@ const labelCls = 'block text-xs font-medium text-text-secondary mb-1';
             <!-- Filters & Package Table -->
             <Card :padded="false">
                 <div class="border-b border-border-subtle p-4">
-                    <form class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6" @submit.prevent="applyFilters">
+                    <form class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5" @submit.prevent="applyFilters">
                         <div class="lg:col-span-2">
                             <input
                                 v-model="filterForm.search"
@@ -535,12 +541,6 @@ const labelCls = 'block text-xs font-medium text-text-secondary mb-1';
                                 <option v-for="pt in senderCompanies" :key="pt" :value="pt">{{ pt }}</option>
                             </select>
                         </div>
-                        <div>
-                            <select v-model="filterForm.warehouse_id" :class="inputCls" @change="applyFilters">
-                                <option value="">Semua Gudang</option>
-                                <option v-for="wh in warehouses" :key="wh.id" :value="String(wh.id)">{{ wh.name }}</option>
-                            </select>
-                        </div>
                         <div class="flex items-center gap-2">
                             <Button type="submit" variant="secondary" size="md" class="flex-1">Filter</Button>
                             <Button type="button" variant="ghost" size="md" @click="resetFilters">Reset</Button>
@@ -548,8 +548,50 @@ const labelCls = 'block text-xs font-medium text-text-secondary mb-1';
                     </form>
                 </div>
 
-                <!-- Table -->
-                <TableViewport label="Daftar Paket">
+                <!-- Mobile Card List -->
+                <div class="divide-y divide-border-subtle md:hidden">
+                    <div v-if="!packages.data || packages.data.length === 0" class="px-4 py-10 text-center text-sm text-text-secondary">
+                        Belum ada data paket yang sesuai filter. Klik <strong>Catat Paket Masuk</strong> untuk menambahkan paket baru.
+                    </div>
+                    <div v-for="pkg in packages.data" :key="`m-${pkg.id}`" class="space-y-3 p-4">
+                        <div class="flex items-start justify-between gap-2">
+                            <div class="flex items-center gap-1.5 min-w-0">
+                                <span class="font-mono text-xs font-bold text-text-primary break-all">{{ pkg.package_code }}</span>
+                                <button
+                                    type="button"
+                                    class="rounded p-1 text-text-tertiary hover:bg-surface-overlay hover:text-text-primary"
+                                    @click="copyPackageCode(pkg.package_code)"
+                                >
+                                    <Copy :size="13" />
+                                </button>
+                            </div>
+                            <Badge :variant="statusMeta(pkg.status).variant" dot class="shrink-0">
+                                {{ statusMeta(pkg.status).label }}
+                            </Badge>
+                        </div>
+                        <div class="text-sm font-medium text-text-primary">{{ pkg.sender_company }}</div>
+                        <div class="text-xs text-text-secondary">{{ pkg.item_name }} &middot; {{ pkg.quantity }} pcs</div>
+                        <div class="text-xs text-text-secondary">Tujuan: <span class="text-text-primary">{{ pkg.destination }}</span></div>
+                        <div v-if="pkg.recipient_name" class="text-xs text-text-tertiary">Penerima: {{ pkg.recipient_name }}</div>
+                        <div class="flex flex-wrap items-center gap-2 pt-1">
+                            <Button v-if="pkg.status === 'in_warehouse'" size="xs" @click="openHandoverModal(pkg)">
+                                <Truck :size="13" />
+                                Serahkan ke Kurir
+                            </Button>
+                            <Button v-if="pkg.status === 'handed_to_courier'" variant="secondary" size="xs" @click="deliverPackage(pkg)">
+                                <CheckCircle2 :size="13" />
+                                Sampai
+                            </Button>
+                            <Button variant="ghost" size="xs" @click="detailTarget = pkg">
+                                <History :size="13" />
+                                Detail
+                            </Button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Desktop Table -->
+                <div class="hidden w-full overflow-x-auto md:block">
                     <table class="min-w-full divide-y divide-border-subtle text-sm">
                         <thead class="bg-surface-canvas text-left text-xs font-semibold uppercase tracking-wider text-text-tertiary">
                             <tr>
@@ -592,7 +634,7 @@ const labelCls = 'block text-xs font-medium text-text-secondary mb-1';
                                 </td>
 
                                 <td class="px-4 py-3.5 align-top">
-                                    <div class="text-xs font-medium text-text-secondary">{{ pkg.warehouse?.name || '-' }}</div>
+                                    <div class="text-xs font-medium text-text-secondary">{{ pkg.location?.name || pkg.warehouse?.name || '-' }}</div>
                                     <div class="mt-0.5 text-xs text-text-primary">{{ pkg.destination }}</div>
                                     <div v-if="pkg.recipient_name" class="mt-0.5 text-[11px] text-text-tertiary">
                                         Penerima: {{ pkg.recipient_name }}
@@ -676,7 +718,7 @@ const labelCls = 'block text-xs font-medium text-text-secondary mb-1';
                             </tr>
                         </tbody>
                     </table>
-                </TableViewport>
+                </div>
 
                 <!-- Pagination -->
                 <div v-if="packages.links && packages.links.length > 3" class="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle px-4 py-3 text-xs text-text-secondary">
@@ -726,10 +768,17 @@ const labelCls = 'block text-xs font-medium text-text-secondary mb-1';
                                 <p v-if="createForm.errors.package_code" class="mt-1 text-xs text-status-danger">{{ createForm.errors.package_code }}</p>
                             </div>
                             <div>
-                                <label :class="labelCls">Gudang Penerima</label>
-                                <select v-model="createForm.warehouse_id" :class="inputCls">
-                                    <option value="">Pilih Gudang</option>
-                                    <option v-for="wh in warehouses" :key="wh.id" :value="String(wh.id)">{{ wh.name }}</option>
+                                <label :class="labelCls">Lokasi Rak Penyimpanan</label>
+                                <select v-model="createForm.location_id" :class="inputCls">
+                                    <option value="">Pilih Lokasi Rak</option>
+                                    <option v-for="loc in locations" :key="loc.id" :value="String(loc.id)">{{ loc.name }} ({{ loc.code }})</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label :class="labelCls">Kategori Produk</label>
+                                <select v-model="createForm.category_id" :class="inputCls">
+                                    <option value="">Pilih Kategori</option>
+                                    <option v-for="cat in categories" :key="cat.id" :value="String(cat.id)">{{ cat.name }}</option>
                                 </select>
                             </div>
                         </div>

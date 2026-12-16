@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Models\Shipping;
 
 use App\Models\Concerns\BelongsToOrganization;
+use App\Models\Inventory\ProductCategory;
+use App\Models\Inventory\ProductLocation;
 use App\Models\Inventory\Supplier;
 use App\Models\User;
 use App\Models\Warehouse;
@@ -63,6 +65,8 @@ class Package extends Model
     protected $fillable = [
         'organization_id',
         'warehouse_id',
+        'location_id',
+        'category_id',
         'supplier_id',
         'package_code',
         'sender_company',
@@ -99,6 +103,16 @@ class Package extends Model
     public function warehouse(): BelongsTo
     {
         return $this->belongsTo(Warehouse::class);
+    }
+
+    public function location(): BelongsTo
+    {
+        return $this->belongsTo(ProductLocation::class, 'location_id');
+    }
+
+    public function category(): BelongsTo
+    {
+        return $this->belongsTo(ProductCategory::class, 'category_id');
     }
 
     public function supplier(): BelongsTo

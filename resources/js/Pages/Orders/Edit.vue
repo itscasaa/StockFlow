@@ -48,6 +48,7 @@ const form = useForm({
     customer_email: props.order.customer_email,
     customer_address: props.order.customer_address,
     status: props.order.status,
+    payment_method: props.order.payment_method || 'cod',
     order_date: toIsoDate(props.order.order_date),
     shipping: props.order.shipping || 0,
     tax: parseFloat(props.orderLevelTax) || 0,
@@ -396,6 +397,15 @@ const fieldError = 'mt-1 text-xs text-status-danger';
                                 <p v-if="awaitingApproval" class="mt-1 text-xs text-text-tertiary">{{ t('orders.approval.statusBlocked') }}</p>
                                 <p v-if="awaitingRelease" class="mt-1 text-xs text-text-tertiary">{{ t('backorders.show.preorderBanner', { date: displayCalendarDate(awaitingRelease) }) }}</p>
                                 <p v-if="form.errors.status" :class="fieldError">{{ form.errors.status }}</p>
+                            </div>
+
+                            <div>
+                                <label for="payment_method" :class="fieldLabel">Metode Pembayaran</label>
+                                <select id="payment_method" v-model="form.payment_method" :class="fieldInput">
+                                    <option value="cod">COD (Bayar di Tempat)</option>
+                                    <option value="transfer">Transfer Bank</option>
+                                    <option value="cash">Tunai (Cash)</option>
+                                </select>
                             </div>
 
                             <div v-if="order.shipped_at" class="text-sm">

@@ -25,6 +25,7 @@ const form = useForm({
     contact_name: '',
     email: '',
     phone: '',
+    recipient_phone: '',
     billing_address: '',
     billing_city: '',
     billing_state: '',
@@ -127,9 +128,15 @@ const fieldError = 'mt-1 text-xs text-status-danger';
                         </div>
 
                         <div>
-                            <label for="phone" :class="fieldLabel">{{ t('common.phone') }}</label>
-                            <input id="phone" v-model="form.phone" type="text" :class="fieldInput" />
+                            <label for="phone" :class="fieldLabel">No. Telepon PT</label>
+                            <input id="phone" v-model="form.phone" type="text" :class="fieldInput" placeholder="Contoh: 021-5550123" />
                             <p v-if="form.errors.phone" :class="fieldError">{{ form.errors.phone }}</p>
+                        </div>
+
+                        <div>
+                            <label for="recipient_phone" :class="fieldLabel">No. Telepon Penerima</label>
+                            <input id="recipient_phone" v-model="form.recipient_phone" type="text" :class="fieldInput" placeholder="Contoh: 0812-3456-7890" />
+                            <p v-if="form.errors.recipient_phone" :class="fieldError">{{ form.errors.recipient_phone }}</p>
                         </div>
                     </div>
                 </div>

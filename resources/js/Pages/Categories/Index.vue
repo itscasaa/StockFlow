@@ -11,7 +11,7 @@ import Badge from '@/Components/ui/Badge.vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { nextTick, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Plus, Search, Pencil, Trash2, Tag, X } from '@lucide/vue';
+import { Plus, Search, Pencil, Trash2, Tag, X, Package as PackageIcon } from '@lucide/vue';
 
 const { t } = useI18n();
 
@@ -25,7 +25,44 @@ const search = ref(props.filters?.search || '');
 const showCreateModal = ref(false);
 const showEditModal = ref(false);
 const editingCategory = ref(null);
+const showPackagesModal = ref(false);
+const selectedCategory = ref(null);
 const categoryForm = useForm({ name: '', description: '' });
+
+const openCategoryPackagesModal = (category) => {
+    selectedCategory.value = category;
+    showPackagesModal.value = true;
+};
+
+const packageStatusLabel = (status) => {
+    switch (status) {
+        case 'in_warehouse':
+            return 'Masih di Gudang';
+        case 'handed_to_courier':
+            return 'Diserahkan ke Kurir';
+        case 'delivered':
+            return 'Sampai Tujuan';
+        case 'cancelled':
+            return 'Dibatalkan';
+        default:
+            return status;
+    }
+};
+
+const packageStatusVariant = (status) => {
+    switch (status) {
+        case 'in_warehouse':
+            return 'warning';
+        case 'handed_to_courier':
+            return 'info';
+        case 'delivered':
+            return 'success';
+        case 'cancelled':
+            return 'danger';
+        default:
+            return 'neutral';
+    }
+};
 
 const searchCategories = () => {
     router.get(route('categories.index'), {
@@ -143,7 +180,13 @@ const inputClass =
 
         <!-- Categories Grid -->
         <div class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-            <Card v-for="category in categories.data" :key="category.id" hoverable>
+            <Card
+                v-for="category in categories.data"
+                :key="category.id"
+                hoverable
+                class="cursor-pointer transition-all hover:border-brand/50"
+                @click="openCategoryPackagesModal(category)"
+            >
                 <div class="mb-3 flex items-start justify-between gap-3">
                     <div class="min-w-0 flex-1">
                         <h3 class="mb-1 truncate text-base font-semibold text-text-primary">
@@ -153,27 +196,40 @@ const inputClass =
                             {{ category.description }}
                         </p>
                     </div>
-                    <Badge variant="brand" size="sm">{{ t('categories.productsCount', { count: category.products_count }, category.products_count) }}</Badge>
+                    <div class="flex flex-col items-end gap-1 shrink-0">
+                        <Badge variant="info" size="sm">{{ category.packages_count || 0 }} Paket</Badge>
+                        <Badge variant="brand" size="sm">{{ t('categories.productsCount', { count: category.products_count }, category.products_count) }}</Badge>
+                    </div>
                 </div>
 
-                <div class="mt-4 flex items-center justify-end gap-1 border-t border-border-subtle pt-4">
+                <div class="mt-4 flex items-center justify-between gap-2 border-t border-border-subtle pt-4">
                     <button
                         type="button"
-                        @click="openEditModal(category)"
-                        class="rounded-md p-1.5 text-text-tertiary transition-colors hover:bg-surface-overlay hover:text-status-success"
-                        :aria-label="t('common.edit')"
+                        class="inline-flex items-center gap-1.5 text-xs font-semibold text-brand hover:underline"
+                        @click.stop="openCategoryPackagesModal(category)"
                     >
-                        <Pencil :size="16" />
+                        <PackageIcon :size="14" />
+                        <span>Lihat Paket</span>
                     </button>
-                    <button
-                        type="button"
-                        @click="deleteCategory(category)"
-                        :disabled="category.products_count > 0"
-                        class="rounded-md p-1.5 text-text-tertiary transition-colors hover:bg-surface-overlay hover:text-status-danger disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-text-tertiary"
-                        :aria-label="t('common.delete')"
-                    >
-                        <Trash2 :size="16" />
-                    </button>
+                    <div class="flex items-center gap-1" @click.stop>
+                        <button
+                            type="button"
+                            @click="openEditModal(category)"
+                            class="rounded-md p-1.5 text-text-tertiary transition-colors hover:bg-surface-overlay hover:text-status-success"
+                            :aria-label="t('common.edit')"
+                        >
+                            <Pencil :size="16" />
+                        </button>
+                        <button
+                            type="button"
+                            @click="deleteCategory(category)"
+                            :disabled="category.products_count > 0"
+                            class="rounded-md p-1.5 text-text-tertiary transition-colors hover:bg-surface-overlay hover:text-status-danger disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-text-tertiary"
+                            :aria-label="t('common.delete')"
+                        >
+                            <Trash2 :size="16" />
+                        </button>
+                    </div>
                 </div>
             </Card>
 
@@ -327,6 +383,63 @@ const inputClass =
                             <Button :loading="categoryForm.processing" type="submit" variant="default" size="sm">{{ t('categories.updateCategory') }}</Button>
                         </div>
                     </form>
+                </div>
+            </div>
+        </DialogSurface>
+        <!-- Modal: Daftar Paket per Kategori -->
+        <DialogSurface :show="showPackagesModal" @close="showPackagesModal = false">
+            <div v-if="showPackagesModal && selectedCategory" class="fixed inset-0 z-50 flex items-center justify-center p-4">
+                <div class="fixed inset-0 bg-black/50" @click="showPackagesModal = false"></div>
+                <div class="relative z-10 flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-border-subtle bg-surface-raised shadow-xl">
+                    <div class="flex items-center justify-between border-b border-border-subtle px-5 py-4">
+                        <div>
+                            <h3 class="text-base font-semibold text-text-primary">
+                                Paket Kategori: {{ selectedCategory.name }}
+                            </h3>
+                            <p class="mt-0.5 text-xs text-text-secondary">
+                                Daftar kode paket, barang, lokasi rak, dan penerima dalam kategori ini.
+                            </p>
+                        </div>
+                        <button type="button" class="rounded-md p-1 text-text-tertiary hover:bg-surface-overlay hover:text-text-primary" @click="showPackagesModal = false">
+                            <X :size="18" />
+                        </button>
+                    </div>
+
+                    <div class="flex-1 overflow-y-auto p-5">
+                        <div v-if="!selectedCategory.packages || selectedCategory.packages.length === 0" class="flex flex-col items-center gap-2 py-10 text-center">
+                            <PackageIcon :size="28" class="text-text-tertiary" />
+                            <p class="text-sm font-medium text-text-primary">Belum ada paket di kategori ini</p>
+                            <p class="text-xs text-text-tertiary">Pilih kategori ini saat mencatat paket masuk di menu Paket &amp; Kurir.</p>
+                        </div>
+
+                        <div v-else class="space-y-3">
+                            <div
+                                v-for="pkg in selectedCategory.packages"
+                                :key="pkg.id"
+                                class="rounded-lg border border-border-subtle bg-surface-canvas p-4 space-y-2"
+                            >
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <span class="font-mono text-sm font-bold text-text-primary">{{ pkg.package_code }}</span>
+                                    <Badge :variant="packageStatusVariant(pkg.status)" size="sm" dot>
+                                        {{ packageStatusLabel(pkg.status) }}
+                                    </Badge>
+                                </div>
+                                <div class="text-sm font-semibold text-text-primary">
+                                    {{ pkg.item_name }} <span class="font-normal text-text-secondary">({{ pkg.quantity }} pcs)</span>
+                                </div>
+                                <div class="grid grid-cols-1 gap-1.5 text-xs text-text-secondary sm:grid-cols-2">
+                                    <div>Asal PT: <strong class="text-text-primary">{{ pkg.sender_company }}</strong></div>
+                                    <div>Penerima: <strong class="text-text-primary">{{ pkg.recipient_name || '-' }}</strong><span v-if="pkg.recipient_phone"> ({{ pkg.recipient_phone }})</span></div>
+                                    <div>Lokasi Rak: <strong class="text-text-primary">{{ pkg.location ? `${pkg.location.name} (${pkg.location.code})` : '-' }}</strong></div>
+                                    <div>Tujuan: <span class="text-text-primary">{{ pkg.destination }}</span></div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex justify-end gap-2 border-t border-border-subtle bg-surface-canvas px-5 py-3">
+                        <Button type="button" variant="secondary" size="sm" @click="showPackagesModal = false">Tutup</Button>
+                    </div>
                 </div>
             </div>
         </DialogSurface>

@@ -58,6 +58,8 @@ final class StoreOrderRequest extends FormRequest
             'customer_email' => 'nullable|email|max:255',
             'customer_address' => 'nullable|string',
             'status' => 'required|in:pending,processing,shipped,delivered,cancelled',
+            'payment_method' => ['nullable', 'string', 'in:cod,transfer,cash'],
+            'mark_as_paid' => ['nullable', 'boolean'],
             'order_date' => 'required|date',
             'shipping' => 'nullable|numeric|decimal:0,2|min:0',
             'tax' => 'nullable|numeric|decimal:0,2|min:0',

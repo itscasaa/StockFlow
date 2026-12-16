@@ -44,6 +44,8 @@ const form = useForm({
     customer_address: '',
     currency: props.defaultCurrency,
     status: 'pending',
+    payment_method: 'cod',
+    mark_as_paid: false,
     order_date: todayIsoDate(),
     shipping: 0,
     tax: 0,
@@ -494,6 +496,18 @@ const fieldError = 'mt-1 text-xs text-status-danger';
                                 <p v-if="ordersNeedApproval" class="mt-1 text-xs text-text-tertiary">{{ t('orders.approval.statusBlocked') }}</p>
                                 <p v-if="form.errors.status" :class="fieldError" :id="errorId('status')">{{ form.errors.status }}</p>
                             </div>
+                            <div>
+                                <label for="payment_method" :class="fieldLabel">Metode Pembayaran</label>
+                                <select id="payment_method" v-model="form.payment_method" :class="fieldInput">
+                                    <option value="cod">COD (Bayar di Tempat)</option>
+                                    <option value="transfer">Transfer Bank</option>
+                                    <option value="cash">Tunai (Cash)</option>
+                                </select>
+                            </div>
+                            <label class="flex items-center gap-2 text-sm text-text-primary cursor-pointer">
+                                <input type="checkbox" v-model="form.mark_as_paid" class="rounded border-border-subtle text-brand focus:ring-brand" />
+                                <span>Sudah Dibayar (Lunas)</span>
+                            </label>
                             <div>
                                 <label for="notes" :class="fieldLabel">{{ t('common.notes') }}</label>
                                 <textarea id="notes" v-model="form.notes" rows="3" :class="fieldArea" :placeholder="t('orders.create.notesPlaceholder')" v-bind="fieldErrorAttrs('notes')"></textarea>

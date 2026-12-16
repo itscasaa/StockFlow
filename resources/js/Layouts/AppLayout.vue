@@ -226,14 +226,6 @@ const sections = computed(() => [
         items: [
             { icon: IconCategories, name: t('nav.categories'), href: route('categories.index'), active: ['categories.*'], perm: 'manage_categories' },
             { icon: IconLocations, name: t('nav.locations'), href: route('locations.index'), active: ['locations.*'], perm: 'manage_locations' },
-            { icon: IconWarehouses, name: t('nav.warehouses'), href: route('warehouses.index'), active: ['warehouses.*'], perm: 'view_warehouses' },
-        ],
-    },
-    {
-        id: 'stock',
-        label: t('nav.sections.stock'),
-        items: [
-            { icon: IconStockByWarehouse, name: t('warehouseStock.title'), href: route('stock.index'), active: ['stock.*'], perm: 'view_products' },
         ],
     },
     {
@@ -248,7 +240,6 @@ const sections = computed(() => [
             { icon: IconUsers, name: t('nav.users'), href: route('users.index'), active: ['users.*'], perm: 'view_users' },
             { icon: IconUsers, name: t('nav.members'), href: route('organization.members.index'), active: ['organization.members.*'], perm: 'manage_members' },
             { icon: IconRoles, name: t('nav.roles'), href: route('roles.index'), active: ['roles.*'], perm: 'view_roles' },
-            { icon: IconPlugins, name: t('nav.plugins'), href: route('plugins.index'), active: ['plugins.*'], perm: 'view_plugins' },
             {
                 icon: IconSettings,
                 name: t('nav.settings'),
@@ -540,7 +531,6 @@ const searchKeys = isMac ? 'Meta+K' : 'Control+K';
                         <Search :size="18" aria-hidden="true" />
                     </button>
                     <OrganizationSwitcher />
-                    <WarehouseSwitcher />
                     <LanguageSwitcher />
                     <ThemeToggle />
                     <NotificationDropdown />

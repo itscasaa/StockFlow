@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>StockFlow — Modular Flow Cube</title>
+  <!-- Top chevron (lit face) -->
+  <path fill="#34D399" d="M 128 32 L 211.14 80 L 179.96 98 L 128 68 L 76.04 98 L 44.86 80 Z"/>
+  <!-- Left slab (shadowed face) -->
+  <path fill="#065F46" d="M 44.86 96 L 117.62 138 V 224 L 44.86 182 Z"/>
+  <!-- Right slab (primary brand face) -->
+  <path fill="#10B981" d="M 211.14 96 V 182 L 138.38 224 V 138 Z"/>
+</svg>

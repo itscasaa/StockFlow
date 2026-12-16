@@ -6,6 +6,8 @@ namespace App\Http\Controllers\Order;
 
 use App\Enums\Permission;
 use App\Http\Controllers\Controller;
+use App\Models\Inventory\ProductCategory;
+use App\Models\Inventory\ProductLocation;
 use App\Models\Inventory\Supplier;
 use App\Models\Shipping\Package;
 use App\Models\User;
@@ -70,6 +72,7 @@ class PackageController extends Controller
 
         $filteredQuery = (clone $baseQuery)->with([
             'warehouse:id,name,code',
+            'location:id,name,code',
             'supplier:id,name,code',
             'receivedByUser:id,name',
             'handedOverByUser:id,name',
@@ -105,6 +108,14 @@ class PackageController extends Controller
             ->orderBy('name')
             ->get(['id', 'name', 'code']);
 
+        $locations = ProductLocation::forOrganization($organizationId)
+            ->orderBy('name')
+            ->get(['id', 'name', 'code']);
+
+        $categories = ProductCategory::forOrganization($organizationId)
+            ->orderBy('name')
+            ->get(['id', 'name']);
+
         $isAdmin = $user->isAdmin() || $user->hasPermission(Permission::EDIT_ORDERS);
 
         return Inertia::render('Packages/Index', [
@@ -113,6 +124,8 @@ class PackageController extends Controller
             'companySummary' => $companySummary,
             'senderCompanies' => $senderCompanies,
             'warehouses' => $warehouses,
+            'locations' => $locations,
+            'categories' => $categories,
             'suppliers' => $suppliers,
             'filters' => [
                 'search' => $request->string('search')->toString(),
@@ -201,6 +214,16 @@ class PackageController extends Controller
                 'integer',
                 Rule::exists('warehouses', 'id')->where('organization_id', $organizationId),
             ],
+            'location_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('product_locations', 'id')->where('organization_id', $organizationId),
+            ],
+            'category_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('product_categories', 'id')->where('organization_id', $organizationId),
+            ],
             'item_name' => ['required', 'string', 'max:255'],
             'quantity' => ['required', 'integer', 'min:1', 'max:1000000'],
             'weight_kg' => ['nullable', 'numeric', 'min:0', 'max:100000'],
@@ -222,6 +245,8 @@ class PackageController extends Controller
         $package = Package::create([
             'organization_id' => $organizationId,
             'warehouse_id' => $validated['warehouse_id'] ?? null,
+            'location_id' => $validated['location_id'] ?? null,
+            'category_id' => $validated['category_id'] ?? null,
             'supplier_id' => $validated['supplier_id'] ?? null,
             'package_code' => $packageCode,
             'sender_company' => trim($validated['sender_company']),
@@ -370,6 +395,16 @@ class PackageController extends Controller
                 'nullable',
                 'integer',
                 Rule::exists('warehouses', 'id')->where('organization_id', $organizationId),
+            ],
+            'location_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('product_locations', 'id')->where('organization_id', $organizationId),
+            ],
+            'category_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('product_categories', 'id')->where('organization_id', $organizationId),
             ],
             'item_name' => ['required', 'string', 'max:255'],
             'quantity' => ['required', 'integer', 'min:1', 'max:1000000'],
@@ -569,15 +604,16 @@ HTML;
     private function applyFilters(Builder $query, Request $request): void
     {
         if ($search = trim($request->string('search')->toString())) {
-            $pattern = Search::contains($search);
-            $query->where(function (Builder $q) use ($pattern): void {
-                $q->where('package_code', 'like', $pattern)
-                    ->orWhere('sender_company', 'like', $pattern)
-                    ->orWhere('item_name', 'like', $pattern)
-                    ->orWhere('destination', 'like', $pattern)
-                    ->orWhere('recipient_name', 'like', $pattern)
-                    ->orWhere('courier_name', 'like', $pattern)
-                    ->orWhere('tracking_number', 'like', $pattern);
+            $query->where(function (Builder $q) use ($search): void {
+                Search::apply($q, [
+                    'package_code',
+                    'sender_company',
+                    'item_name',
+                    'destination',
+                    'recipient_name',
+                    'courier_name',
+                    'tracking_number',
+                ], $search);
             });
         }
 

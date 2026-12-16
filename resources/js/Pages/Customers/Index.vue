@@ -103,9 +103,9 @@ const thClass =
                 <thead>
                     <tr class="border-b border-border-subtle">
                         <th :class="thClass">{{ t('common.name') }}</th>
-                        <th :class="thClass">{{ t('customers.company') }}</th>
-                        <th :class="thClass">{{ t('common.email') }}</th>
-                        <th :class="thClass">{{ t('common.phone') }}</th>
+                        <th :class="thClass">PT / Perusahaan</th>
+                        <th :class="thClass">Penerima</th>
+                        <th :class="thClass">No. Telp PT / Penerima</th>
                         <th :class="thClass">{{ t('nav.orders') }}</th>
                         <th :class="thClass">{{ t('common.status') }}</th>
                         <th :class="[thClass, 'text-end']">{{ t('common.actions') }}</th>
@@ -121,11 +121,11 @@ const thClass =
                             <span class="text-text-secondary">{{ customer.company_name || '-' }}</span>
                         </td>
                         <td class="px-4 py-3 text-text-primary">
-                            <a v-if="customer.email" :href="`mailto:${customer.email}`" class="cell-truncate text-brand hover:underline" :title="customer.email">{{ customer.email }}</a>
-                            <span v-else class="text-text-secondary">-</span>
+                            <span class="text-text-secondary">{{ customer.contact_name || customer.name || '-' }}</span>
                         </td>
-                        <td class="px-4 py-3 text-text-primary">
-                            <span class="text-text-secondary">{{ customer.phone || '-' }}</span>
+                        <td class="px-4 py-3 text-text-primary text-xs">
+                            <div class="text-text-secondary">PT: {{ customer.phone || '-' }}</div>
+                            <div class="text-text-tertiary">Penerima: {{ customer.recipient_phone || '-' }}</div>
                         </td>
                         <td class="px-4 py-3 text-text-primary">
                             <span class="tabular-nums text-text-secondary">{{ customer.orders_count || 0 }}</span>

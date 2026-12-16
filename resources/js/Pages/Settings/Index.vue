@@ -11,14 +11,7 @@ import {
     Building2,
     UserCircle,
     Bell,
-    ShieldCheck,
-    KeyRound,
-    Mail,
-    Webhook,
-    Truck,
-    ArrowLeftRight,
     RefreshCw,
-    HardDrive,
     ChevronRight,
 } from '@lucide/vue';
 
@@ -36,13 +29,6 @@ const { hasPermission } = usePermissions();
  */
 const allSections = computed(() => ([
     {
-        href: route('settings.storage.index'),
-        icon: HardDrive,
-        title: t('storage.title'),
-        description: t('storage.description'),
-        storageOnly: true,
-    },
-    {
         href: route('settings.account.index'),
         icon: UserCircle,
         title: t('settings.account.title'),
@@ -57,53 +43,11 @@ const allSections = computed(() => ([
         group: 'account',
     },
     {
-        href: route('two-factor.setup'),
-        icon: ShieldCheck,
-        title: t('settings.hub.twoFactorTitle'),
-        description: t('settings.hub.twoFactorDescription'),
-        group: 'account',
-    },
-    {
-        href: route('settings.api-tokens.index'),
-        icon: KeyRound,
-        title: t('settings.apiTokens.title'),
-        description: t('settings.apiTokens.hubDescription'),
-        group: 'account',
-    },
-    {
         href: route('settings.organization.index'),
         icon: Building2,
         title: t('settings.organization.title'),
         description: t('settings.organization.description'),
         perm: 'view_settings',
-    },
-    {
-        href: route('settings.email.index'),
-        icon: Mail,
-        title: t('settings.email.title'),
-        description: t('settings.hub.emailDescription'),
-        perm: 'manage_organization',
-    },
-    {
-        href: route('settings.shipping.index'),
-        icon: Truck,
-        title: t('shipping.settings.title'),
-        description: t('shipping.settings.description'),
-        perm: 'manage_organization',
-    },
-    {
-        href: route('settings.exchange-rates.index'),
-        icon: ArrowLeftRight,
-        title: t('exchangeRates.settings.title'),
-        description: t('exchangeRates.settings.hubDescription'),
-        perm: 'manage_exchange_rates',
-    },
-    {
-        href: route('webhooks.index'),
-        icon: Webhook,
-        title: t('settings.webhooks.title'),
-        description: t('settings.hub.webhooksDescription'),
-        perm: 'manage_organization',
     },
     {
         href: route('admin.update.index'),

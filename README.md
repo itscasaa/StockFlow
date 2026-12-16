@@ -32,12 +32,18 @@
       Batas stok minimum menandai produk yang menipis langsung di dashboard. Buat purchase order, terima barang ke rak/bin yang tepat, dan peringatan otomatis terselesaikan.
     </td>
     <td width="60%">
-      <img src=".github/demo/receive-stock.gif" alt="Peringatan stok menipis, pembuatan purchase order, dan pembaruan stok saat barang diterima">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="screenshots/readme/purchase-orders-dark.png">
+        <img src="screenshots/readme/purchase-orders-light.png" alt="Daftar pesanan pembelian (Purchase Order) untuk restock barang ke gudang">
+      </picture>
     </td>
   </tr>
   <tr>
     <td width="60%">
-      <img src=".github/demo/order-to-ship.gif" alt="Pembuatan pesanan pelanggan hingga status pengiriman">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="screenshots/readme/orders-dark.png">
+        <img src="screenshots/readme/orders-light.png" alt="Daftar pesanan pelanggan beserta status pemenuhan dan pengiriman">
+      </picture>
     </td>
     <td width="40%">
       <h3>Dari Pesanan Hingga Pengiriman</h3>

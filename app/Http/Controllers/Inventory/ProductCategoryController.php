@@ -33,7 +33,12 @@ class ProductCategoryController extends Controller
         $organizationId = $request->user()->organization_id;
 
         $categories = ProductCategory::forOrganization($organizationId)
-            ->withCount('products')
+            ->with(['packages' => function ($q) {
+                $q->select(['id', 'category_id', 'location_id', 'package_code', 'sender_company', 'item_name', 'quantity', 'recipient_name', 'recipient_phone', 'destination', 'status'])
+                    ->with('location:id,name,code')
+                    ->latest('id');
+            }])
+            ->withCount(['products', 'packages'])
             ->when($request->input('search'), function ($query, $search) {
                 Search::apply($query, ['name'], $search);
             })
